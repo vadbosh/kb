@@ -422,7 +422,7 @@ decision to track them was not recorded`, `git: excluded` or
 |---|---|
 | `kb add <slug> --kind <k> --title "..."` | new note + front matter + reindex; creates `kb/` if absent |
 | `kb status` | where the kb is, how many files, which snapshot is current, the largest files |
-| `kb brief` | the overview and the current snapshot verbatim, and why that snapshot is the current one |
+| `kb brief` | the overview without its table, the current snapshot in full and why it is the current one, one line per note; bounded on a large kb |
 | `kb check` | mechanical drift and credentials |
 | `kb verify` | advisory: vanished paths, notes nobody has revisited, work that outran the notes, notes older than their `sources:` |
 | `kb sync` | rebuild the index table from front matter |

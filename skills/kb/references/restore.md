@@ -19,11 +19,17 @@ briefing padded with output nobody asked for costs tokens and hides the answer.
 kb brief
 ```
 
-That is the read. It prints the verdict of `check` and `verify`, the index in
-full, the `charter` and the current `state` in full, the plans as their own
-group, and every other note as one line saying what it answers. Deterministic —
-the same files give the same bytes — and it costs what reading the index and the
-snapshot costs anyway, which is what any orientation does first.
+That is the read. It prints the verdict of `check` and `verify`, the overview
+without its generated table, the `charter` and the current `state` in full, the
+plans as their own group, and every other note as one line saying what it
+answers. Earlier snapshots are only counted. Deterministic — the same files give
+the same bytes.
+
+Its size is bounded so it stays one read. Past 15 lines `verify`'s detail is cut,
+with a line saying `kb verify` prints the rest. Past 80 notes the list becomes
+counts by kind, and the line under them gives the `rg` that finds a note in the
+overview's table. When you see either, run that command for the part this task
+needs — not the whole of it.
 
 The charter comes **before** the snapshot and that ordering is the point: a list
 of what is done and what is open means nothing to a reader who does not yet know

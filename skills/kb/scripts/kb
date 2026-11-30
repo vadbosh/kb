@@ -3277,6 +3277,14 @@ def why_current(notes: list[Note], cur: Note) -> str:
     return f"latest date in a filename ({cur.sort_date})"
 
 
+# A tool call returns the first ~2 KB of an output past ~30 KB and files the
+# rest, so a brief that grows with the kb stops being one read. These keep it
+# bounded; a kb under them prints exactly what it printed before 5.4.0, minus
+# the duplicated table and the earlier snapshots.
+BRIEF_VERIFY_LINES = 15
+BRIEF_LIST_MAX = 80
+
+
 def cmd_brief(args) -> int:
     """The notes as they are written, not as anyone would summarise them.
 
@@ -3319,8 +3327,20 @@ def cmd_brief(args) -> int:
     rc_check = print_check(check_problems(root, notes, external=False),
                            out=checks)
     vr = verify_findings(root, notes)
-    rc_verify = print_verify(vr, out=checks)
-    detail = checks.getvalue().strip()
+    verifies = io.StringIO()
+    rc_verify = print_verify(vr, out=verifies)
+    # verify's detail grows with the kb and is the one part a reader can get
+    # again with one command; on a 315-note kb it was 64 000 characters of
+    # every brief (2026-11-30). check's detail stays whole: it is short, and a
+    # credential finding must never be cut off.
+    vlines = verifies.getvalue().strip().split("\n")
+    if len(vlines) > BRIEF_VERIFY_LINES:
+        cut = len(vlines) - BRIEF_VERIFY_LINES
+        vlines = vlines[:BRIEF_VERIFY_LINES] + [
+            f"… {cut} more line(s) — `kb verify` prints all of them"]
+    detail = (checks.getvalue().strip() if rc_check != 0 else "") + (
+        "\n\n" + "\n".join(vlines) if rc_verify != 0 else "")
+    detail = detail.strip()
     if rc_check == 4:
         print("# check: A CREDENTIAL IS IN THE NOTES — see below; do not edit "
               "the file silently")
@@ -3353,7 +3373,14 @@ def cmd_brief(args) -> int:
     # saying which file answers what. Printed rather than described -- the
     # description is what varies.
     print(f"───── {OVERVIEW} " + "─" * max(0, 60 - len(OVERVIEW)))
-    print((root / OVERVIEW).read_text(encoding="utf-8").rstrip())
+    # Without its generated table: the list at the end names the same notes,
+    # and printing both doubled every row (98 000 + 90 000 characters on a
+    # 315-note kb, 2026-11-30). The prose around the table is the human's and
+    # is printed whole.
+    text = (root / OVERVIEW).read_text(encoding="utf-8").rstrip()
+    print(replace_block(text, f"[the index table: {len(notes)} notes — the end "
+                              "of this output names them or says where to "
+                              "look]") or text)
     print()
 
     # Before the snapshot, because it is the question the snapshot assumes an
@@ -3392,11 +3419,29 @@ def cmd_brief(args) -> int:
             print(row(n))
         print()
 
-    others = [n for n in rest if n.kind != "plan"]
+    # Earlier snapshots are counted, not listed: each is true for its own
+    # date and none is where work resumes. 59 of them on a 315-note kb.
+    earlier = [n for n in rest if n.kind == "state"]
+    others = [n for n in rest if n.kind not in ("plan", "state")]
     if others:
         print("───── the rest, open by the question it answers " + "─" * 14)
-        for n in sorted(others, key=lambda n: n.num):
-            print(row(n))
+        # Past a point the list itself is what overflows: a tool call shows
+        # the first 2 KB of a long output and files the rest. Then the list
+        # becomes counts, and the table it would repeat is named for a search.
+        if len(others) > BRIEF_LIST_MAX:
+            by_kind: dict[str, int] = {}
+            for n in others:
+                by_kind[n.kind] = by_kind.get(n.kind, 0) + 1
+            print("  " + ", ".join(f"{k}: {v}" for k, v in sorted(by_kind.items()))
+                  + f" — too many to list here ({len(others)})")
+            print(f"  find one by the question it answers: "
+                  f"rg -i '<word>' {root / OVERVIEW}")
+        else:
+            for n in sorted(others, key=lambda n: n.num):
+                print(row(n))
+    if earlier:
+        print(f"  earlier snapshots: {len(earlier)} `state` note(s), each true "
+              f"for its own date — listed in {OVERVIEW}")
     return 0
 
 

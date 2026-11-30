@@ -18,6 +18,25 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
+## 5.4.0
+
+`kb brief` stays one read on a large kb. On 315 notes it printed 225–262 KB.
+Claude Code showed the first 2 KB of that and saved the rest to a file, which
+was then read back in pieces: 18 briefs and 65 reads in three days. On a
+synthetic kb of the same shape it now prints 5 KB instead of 140 KB.
+
+- **Each note is listed once.** The overview is printed without its generated
+  table; the list at the end names the same notes.
+- **Earlier snapshots are counted, not listed.** Each is true for its own date,
+  and none is where work resumes. The current one is still printed in full.
+- **`verify`'s detail is cut after 15 lines**, with a line saying that
+  `kb verify` prints all of it. `check`'s detail stays whole.
+- **Past 80 notes the list becomes counts by kind**, with the `rg` command that
+  finds a note in the overview's table. Plans are always listed.
+
+A kb under 80 notes and with a short `verify` prints what it printed before,
+minus the duplicated table and the earlier snapshots.
+
 ## 5.3.4
 
 - **`kb verify` no longer checks a `state` note against its `sources:`.** A

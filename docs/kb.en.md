@@ -381,7 +381,7 @@ exclude rule does nothing for a tracked file.
 | Command | What |
 |---|---|
 | `kb status` | where the kb is, file count, current snapshot, largest files |
-| `kb brief` | the overview and the current snapshot printed verbatim — same bytes every run |
+| `kb brief` | the overview without its table, the current snapshot in full, one line per note; bounded on a large kb — same bytes every run |
 | `kb check` | mechanical drift; exit 3 if any |
 | `kb verify` | suspicions: vanished paths, notes gone stale, work that outran the notes, notes older than their `sources:`; exit 3 |
 | `kb sync` | rebuild the index table from front matter |

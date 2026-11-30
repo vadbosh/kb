@@ -873,6 +873,71 @@ class Commands(Base):
         self.assertIn("01-a.md", res.stdout)                  # listed, not printed
         self.assertNotIn("a line only this file has", res.stdout)
 
+    # ── 5.4.0: brief on a large kb (report of 2026-11-30, 315 notes) ────────
+
+    def test_brief_lists_each_note_once(self):
+        """The overview's generated table and the list after it named every
+        note twice: 98 000 + 90 000 characters on a 315-note kb."""
+        root = self.make_kb()
+        self.fill_overview(root)
+        self.write_note(root, "01-a.md", title="how it works")
+        self.write_note(root, "02-state-2026-06-01.md", kind="state", title="now")
+        self.kb("sync", expect=0)
+        out = self.kb("brief", expect=0).stdout
+        self.assertEqual(1, out.count("01-a.md"), out)
+        self.assertIn("The logging pipeline", out)       # the prose stays
+
+    def big_kb(self, notes=315, states=59):
+        root = self.make_kb()
+        self.fill_overview(root)
+        for i in range(1, notes + 1):
+            if i <= states:
+                d = f"2026-{1 + i % 11:02d}-{1 + i % 27:02d}"
+                self.write_note(root, f"{i:03d}-s-{d}.md", kind="state",
+                                title=f"snapshot {i}: what was done and open " * 2)
+            elif i == states + 1:
+                self.write_note(root, f"{i:03d}-plan.md", kind="plan",
+                                title="the plan nobody may miss")
+            else:
+                self.write_note(root, f"{i:03d}-r.md",
+                                title=f"reference {i}: how one part works " * 3)
+        self.kb("sync", expect=0)
+        return root
+
+    def test_brief_on_a_large_kb_fits_what_a_tool_call_returns(self):
+        """225-262 KB, of which Claude Code showed the first 2 KB and saved
+        the rest to a file read back in pieces: 18 briefs, 65 reads."""
+        self.big_kb()
+        out = self.kb("brief", expect=0).stdout
+        self.assertLess(len(out.encode()), 25_000, out[-3000:])
+        self.assertIn("the plan nobody may miss", out)    # plans stay listed
+        self.assertIn("earlier snapshots", out)           # counted, not listed
+        self.assertNotIn("snapshot 3:", out)
+        self.assertIn("00-overview.md", out)              # where the rest is
+
+    def test_brief_shortens_a_long_verify_and_points_at_it(self):
+        """verify's detail went into every brief whole: 64 000 characters
+        of stale lines, hints and dead paths on the 315-note kb."""
+        root = self.make_kb()
+        self.fill_overview(root)
+        (self.proj / "src").mkdir()
+        old = time.time() - 10 * 86400
+        for i in range(1, 41):
+            p = self.write_note(root, f"{i:02d}-r.md", title=f"ref {i}")
+            p.write_text(p.read_text(encoding="utf-8").replace(
+                "kind: reference", f"kind: reference\nsources: src/m{i}.py"),
+                encoding="utf-8")
+            os.utime(p, (old, old))
+            (self.proj / "src" / f"m{i}.py").write_text("x\n", encoding="utf-8")
+        self.kb("sync", expect=0)
+        for p in root.glob("*-r.md"):                  # sync must not age them
+            os.utime(p, (old, old))
+        full = self.kb("verify", expect=3).stdout
+        self.assertIn("src/m40.py changed", full)
+        out = self.kb("brief", expect=0).stdout
+        self.assertIn("kb verify", out)
+        self.assertLess(out.count(" changed "), 20)
+
     def test_brief_tells_the_relayer_not_to_summarise(self):
         """The skill file says it; an assistant summarised anyway, turning four
         releases into a list of five. The output is read for certain."""
