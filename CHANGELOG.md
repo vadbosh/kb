@@ -18,6 +18,16 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
+## 5.3.4
+
+- **`kb verify` no longer checks a `state` note against its `sources:`.** A
+  snapshot is true for its own date, and a later change to what it describes
+  belongs in the next snapshot. On a kb of 315 notes, 59 old snapshots were
+  reported as "older than what they describe" and took about 49 000
+  characters of every `kb brief`.
+- **`kb brief | head` no longer ends in a `BrokenPipeError` traceback.** kb
+  now stops quietly when the reader closes the pipe, as `cat` does.
+
 ## 5.3.3
 
 Documentation only: a language review of the text added in 5.3.0–5.3.2.

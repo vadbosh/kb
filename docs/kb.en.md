@@ -511,7 +511,8 @@ count too; what git ignores does not. A directory with more than 20 000 files
 is not walked to the end. If git tracks it and it has no uncommitted change,
 its last commit answers for it. Otherwise `verify` lists it under
 `sources too large to time`, and the note should list the subdirectories it
-describes instead.
+describes instead. A `state` note is never checked this way: a snapshot is true
+for its own date.
 
 Which time counts for the source:
 

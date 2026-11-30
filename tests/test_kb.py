@@ -746,6 +746,27 @@ class Secrets(Base):
         fake.chmod(0o755)
         return {"PATH": f"{bin_dir}:/usr/bin:/bin"}, ran
 
+    def test_brief_into_a_closed_pipe_is_not_a_traceback(self):
+        """`kb brief | head` ended in BrokenPipeError (2026-11-30)."""
+        root = self.make_kb()
+        # Past the 64 KB a pipe buffers: smaller, every byte is written before
+        # the reader closes, and the test passes on the broken code too.
+        for i in range(1, 400):
+            self.write_note(root, f"{i:03d}-n{i}.md",
+                            title=f"note {i} " + "words in a long index title " * 6)
+        self.kb("sync", expect=0)
+        env = {"HOME": str(self.home), "KB_REGISTRY": str(self.tmp / "r.txt"),
+               "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"}
+        proc = subprocess.Popen([sys.executable, str(KB), "brief"],
+                                cwd=str(self.proj), env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc.stdout.readline()
+        proc.stdout.close()                         # what `head -1` does
+        err = proc.stderr.read().decode()
+        proc.wait(timeout=60)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("BrokenPipeError", err)
+
     def test_brief_leaves_the_external_scanner_to_check(self):
         """gitleaks costs about 2.4 s of startup whatever it scans, and `brief`
         runs at every restore over notes the last `check` already scanned."""
@@ -1603,6 +1624,23 @@ class Sources(Base):
         root = self.make_kb()
         self.fill_overview(root)
         return root
+
+    def test_a_state_is_never_older_than_its_sources(self):
+        """A `state` is true for its own date, and a later change to what it
+        describes is the next snapshot's business. On a kb of 315 notes the
+        59 snapshots took 49 000 characters of every `brief` (2026-11-30)."""
+        root = self.kb_root()
+        self.src("src/app.py", days=20)
+        self.note(root, "src/app.py", name="01-old-2026-01-01.md")
+        path = root / "01-old-2026-01-01.md"
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "kind: reference", "kind: state"), encoding="utf-8")
+        self.age(path, 10)
+        self.note(root, "src/app.py", name="02-ref.md")
+        self.src("src/app.py")                      # changed after both
+        out = self.kb("verify", expect=3).stdout
+        self.assertIn("02-ref.md", out)
+        self.assertNotIn("01-old-2026-01-01.md", out)
 
     def test_a_source_changed_after_the_note_is_named(self):
         root = self.kb_root()

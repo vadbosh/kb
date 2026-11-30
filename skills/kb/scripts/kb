@@ -2042,6 +2042,12 @@ def stale_sources(project: Path, notes: list[Note]
     word the check is off for that note (final review, I3)."""
     stale, missing, empty, large = [], [], [], []
     for n in notes:
+        # A `state` is true for its own date: a later change to what it
+        # describes is the next snapshot's to record, not a defect in this
+        # one. Checked, 59 snapshots of a 315-note kb took 49 000 characters
+        # of every `brief` (2026-11-30).
+        if n.kind == "state":
+            continue
         listed = note_sources(n)
         if not listed:
             # `sources:` and `sources: ,` both leave nothing to watch; only
@@ -3697,4 +3703,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # `kb brief | head` closes the pipe early. Python turns the default SIGPIPE
+    # into BrokenPipeError and a traceback (2026-11-30); restoring the default
+    # makes kb stop quietly, as `cat` does. Windows has no SIGPIPE.
+    import signal
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     sys.exit(main())
