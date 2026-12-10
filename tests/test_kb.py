@@ -1240,6 +1240,32 @@ class Transcripts(Base):
         self.assertIn("/srv/charts", out)
         self.assertNotIn("/etc/rules", out)            # the reminder is noise
 
+    def test_f771_skill_text_and_request_copies_are_not_the_persons(self):
+        """A loaded skill arrives as a user turn marked isMeta, and Claude
+        Code also files api-request-blob records with role user. Both were
+        read as typed: /arxiv.org/abs and /scripts/kb topped one session's
+        list (F771, 2026-12-10)."""
+        import re as _re
+        here = str(self.proj.resolve())
+        own = self.home / ".claude" / "projects" / _re.sub(r"[^A-Za-z0-9]", "-", here)
+        own.mkdir(parents=True, exist_ok=True)
+        recs = [
+            {"type": "user", "isMeta": True, "cwd": here, "message": {
+                "role": "user", "content": [{"type": "text", "text":
+                    "Base directory for this skill: /srv/skills/kb ..."}]}},
+            {"type": "api-request-blob", "message": {
+                "role": "user", "content": [{"type": "text", "text":
+                    "<system-reminder>x</system-reminder> see /srv/blob/rules"}]}},
+            {"type": "user", "cwd": here, "message": {
+                "role": "user", "content": "fix /srv/work/app please"}},
+        ]
+        (own / "s.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+        out = self.kb("streams", expect=0).stdout
+        self.assertIn("/srv/work", out)
+        self.assertNotIn("/srv/skills", out)
+        self.assertNotIn("/srv/blob", out)
+
     def test_f770_a_cut_list_says_how_much_was_cut(self):
         """--top cut the list without a word, ties kept in first-seen order:
         late paths mentioned once vanished while early ones stayed."""

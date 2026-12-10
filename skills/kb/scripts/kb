@@ -3130,6 +3130,12 @@ def _user_messages(path: Path):
                 d = json.loads(line)
             except (json.JSONDecodeError, ValueError):
                 continue
+            # Records with the user role that no person typed: a loaded skill's
+            # text (`isMeta`), and Claude Code's copies of whole API requests
+            # (`api-request-blob`, reminders and rule files inside). Both read
+            # as typed and put skill paths on top of the list (F771).
+            if d.get("isMeta") or d.get("type") == "api-request-blob":
+                continue
             msg = d.get("message") or d.get("payload") or {}
             if not isinstance(msg, dict):
                 continue

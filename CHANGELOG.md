@@ -18,6 +18,15 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
+## 5.4.2
+
+- **`kb streams` no longer reads text nobody typed.** A loaded skill arrives in
+  the transcript as a user turn marked `isMeta`, and Claude Code also keeps
+  copies of whole API requests (`api-request-blob`) with the user role. Both
+  were read as the person's words, so paths from a skill's text topped the
+  list. In one session the list went from 13 entries, mostly noise, to the 5
+  directories the person named.
+
 ## 5.4.1
 
 - **`kb streams` reads the turns Claude Code prefixes with a reminder.** After a
