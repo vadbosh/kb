@@ -18,6 +18,18 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
+## 5.4.1
+
+- **`kb streams` reads the turns Claude Code prefixes with a reminder.** After a
+  resume Claude Code puts `<system-reminder>` blocks in front of what the
+  person typed. A turn that started with `<` was skipped whole as harness text:
+  22 of 70 turns of one session, 11 of them naming a path. The reminder blocks
+  are now cut out and the rest of the turn is read; the arguments of a slash
+  command count as typed.
+- **A list cut by `--top` says how much was cut**, and the `--top` value that
+  shows all of it. Paths mentioned equally often kept the order they were first
+  seen in, so the cut removed the latest work without a word.
+
 ## 5.4.0
 
 `kb brief` stays one read on a large kb. On 315 notes it printed 225–262 KB.

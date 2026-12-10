@@ -1216,6 +1216,38 @@ class Transcripts(Base):
         self.assertNotIn("/srv/foreign", res.stdout)
         self.assertIn("claude ×1", res.stdout)
 
+    def transcript(self, *turns):
+        import re as _re
+        here = str(self.proj.resolve())
+        own = self.home / ".claude" / "projects" / _re.sub(r"[^A-Za-z0-9]", "-", here)
+        own.mkdir(parents=True, exist_ok=True)
+        (own / "s.jsonl").write_text("".join(json.dumps(
+            {"type": "user", "cwd": here,
+             "message": {"role": "user", "content": t}}) + "\n" for t in turns),
+            encoding="utf-8")
+
+    def test_f770_a_turn_after_a_system_reminder_is_read(self):
+        """Claude Code prepends <system-reminder> blocks to a user turn after
+        a resume. The whole turn was dropped as harness noise: 22 of 70 turns
+        in one session, 11 of them naming a path (F770, 2026-12-10)."""
+        self.transcript(
+            "<system-reminder>Rules in /etc/rules/one.md changed.</system-reminder>\n"
+            "deploy from /srv/deploy/monolith/app now",
+            "<command-message>kb</command-message><command-name>/kb</command-name>"
+            "<command-args>save /srv/charts/universal</command-args>")
+        out = self.kb("streams", expect=0).stdout
+        self.assertIn("/srv/deploy", out)
+        self.assertIn("/srv/charts", out)
+        self.assertNotIn("/etc/rules", out)            # the reminder is noise
+
+    def test_f770_a_cut_list_says_how_much_was_cut(self):
+        """--top cut the list without a word, ties kept in first-seen order:
+        late paths mentioned once vanished while early ones stayed."""
+        self.transcript(*[f"work in /srv/p{i:02d}/x" for i in range(15)])
+        out = self.kb("streams", "--top", "12", expect=0).stdout
+        self.assertIn("3 more", out)
+        self.assertIn("--top", out)
+
     def test_d3_flat_kbs_under_one_parent_are_separate_streams(self):
         """A flat kb -- a loose 00-overview.md, no .git, no kb/ -- was not a
         stream marker, so two of them fell back to the first two components

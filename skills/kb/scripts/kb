@@ -3214,6 +3214,25 @@ def here_stream() -> str:
     return f"  here: {cwd} — kb at {where} ({n} note(s))"
 
 
+HARNESS_BLOCK_RE = re.compile(
+    r"<(system-reminder|local-command-caveat|local-command-stdout|"
+    r"command-message|command-name)>.*?</\1>", re.S)
+COMMAND_ARGS_RE = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+
+
+def human_part(t: str) -> str:
+    """What the person typed in a user turn, without what the harness added.
+
+    Claude Code prepends `<system-reminder>` blocks to a turn after a resume
+    and wraps a slash command in `<command-…>` tags. Testing the turn's first
+    character dropped all of it: 22 of 70 turns of one session, 11 of them
+    naming a path (F770, 2026-12-10). The reminders themselves name rule files
+    nobody worked on, so they go; a command's arguments are the person's."""
+    args = " ".join(COMMAND_ARGS_RE.findall(t))
+    rest = COMMAND_ARGS_RE.sub(" ", HARNESS_BLOCK_RE.sub(" ", t))
+    return " ".join(f"{rest} {args}".split())
+
+
 def cmd_streams(args) -> int:
     print(here_stream())
     sources, texts = [], []
@@ -3237,7 +3256,8 @@ def cmd_streams(args) -> int:
     seen = set()
     paths, pathless, cache = {}, [], {}
     for t in texts:
-        if t.startswith(("<", "Caveat", "#")) or t in seen:
+        t = human_part(t)
+        if not t or t.startswith(("<", "Caveat", "#")) or t in seen:
             continue
         seen.add(t)
         hits = PATH_RE.findall(t)
@@ -3251,8 +3271,14 @@ def cmd_streams(args) -> int:
     tally = {h: sources.count(h) for h in dict.fromkeys(sources)}
     print("  read: " + ", ".join(f"{h} ×{n}" for h, n in tally.items()))
     print()
-    for root, n in sorted(paths.items(), key=lambda kv: -kv[1])[:args.top]:
+    ranked = sorted(paths.items(), key=lambda kv: -kv[1])
+    for root, n in ranked[:args.top]:
         print(f"  {n:>3}  {root}")
+    # Said, not silent: ties keep first-seen order, so the cut fell on the
+    # paths of the latest work, which read as "never mentioned" (F770).
+    if len(ranked) > args.top:
+        print(f"  … {len(ranked) - args.top} more, mentioned less often — "
+              f"`--top {len(ranked)}` lists them")
     if pathless:
         print(f"\n  mentioning no path ({len(pathless)}) — work with no directory "
               "does not appear above at all:")
