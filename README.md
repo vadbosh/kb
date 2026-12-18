@@ -220,6 +220,21 @@ After that, two commands are the whole workflow:
 /kb save       any time something is worth keeping
 ```
 
+And one rare one — when the work moved from another directory and its notes are
+needed here. Run it in the directory of the **new** work:
+
+```
+/kb import /srv/alpha    carry the notes of the kb in /srv/alpha into this one
+```
+
+Saying "import the notes from /srv/alpha" works too. The assistant makes an
+import plan and asks you each conflict in a choice dialog, up to four at a
+time. Then it shows a summary and applies the plan only after your "apply".
+The old kb is only read, and once the import is done the new one does not
+depend on it. Snapshots of the old kb become verbatim entries of a `history`
+journal; the other notes become copies with an `origin:` line. What you get,
+and when the import refuses: [merging one kb into another](docs/merge.en.md).
+
 That is all. You never run `kb` in a shell; the assistant does it for you.
 
 A command name on its own works too — `/kb check`, `/kb status`, `/kb list`. The
