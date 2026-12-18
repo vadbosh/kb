@@ -1563,6 +1563,7 @@ CONFLICT_OPTIONS = {
              ("drop", "not carried over")],
 }
 DONE_RE = re.compile(r"(?im)^\**\s*(Выполнено|Done)\b")
+OPEN_HEAD_RE = re.compile(r"(?i)^\s*(?:what is |что )?(?:open|открыто)\b")
 NOTE_NAME_RE = re.compile(r"(?<![\w.-])(\d{2,}-[A-Za-z0-9._-]+\.md)\b")
 ABS_PATH_RE = re.compile(r"(?<![\w.~-])/[^\s`'\"()<>\[\]{},;]+")
 
@@ -1667,14 +1668,28 @@ def overlap_pairs(a: list[Note], b: list[Note]) -> list[tuple[str, str, str]]:
 
 
 def _open_items(text: str) -> list[str]:
-    """The top-level bullets of a `## Open` section."""
-    out, inside = [], False
+    """The top-level items of a `## Open` section -- or of one written by
+    hand before the skeleton existed: a real snapshot said `## Что открыто`
+    and kept its list in a code block. A section with text and no items
+    becomes one item, so nothing open goes unasked."""
+    out, inside, fence, lines = [], False, None, 0
     for line in text.split("\n"):
-        if line.startswith("## "):
-            inside = line[3:].strip().lower() == "open"
+        if fence is None and line.startswith("## "):
+            if inside and not out and lines > 1:
+                out.append(f"the open section as written ({lines} lines; "
+                           "the journal entry keeps it whole)")
+            inside, lines = bool(OPEN_HEAD_RE.search(line[3:])), 0
             continue
-        if inside and line.startswith(("- ", "* ")):
-            out.append(line[2:].strip())
+        fence, code = _fence_after(fence, line)
+        if not inside:
+            continue
+        if line.strip():
+            lines += 1
+        if not code and (m := re.match(r"^(?:[-*]|\d+[.)])\s+(.*)", line)):
+            out.append(m.group(1).strip())
+    if inside and not out and lines > 1:
+        out.append(f"the open section as written ({lines} lines; the journal "
+                   "entry keeps it whole)")
     return out
 
 
@@ -1992,7 +2007,7 @@ def apply_plan(plan: ImportPlan) -> list[Path]:
         title = f"what happened in {project.name}, carried over"
         lines = [FM_FENCE, f"title: {title}", "kind: history", f"updated: {today}",
                  FM_FENCE, "", f"# {title}", "",
-                 f"Carried over verbatim by `kb import` from {project} on {today}.",
+                 f"Carried over verbatim by `kb import` from `{project.name}` on {today}.",
                  ""]
         for day, head, origin, body in entries:
             lines += [f"## {day} — {head}", "", origin, "", body, ""]
@@ -2002,7 +2017,7 @@ def apply_plan(plan: ImportPlan) -> list[Path]:
         title = f"open work carried over from {project.name}"
         lines = [FM_FENCE, f"title: {title}", "kind: plan", f"updated: {today}",
                  FM_FENCE, "", f"# {title}", "", "## Order", "",
-                 f"Carried over by `kb import` from {project} on {today}. Check "
+                 f"Carried over by `kb import` from `{project.name}` on {today}. Check "
                  "each item on this side before relying on it.", ""]
         lines += [f"- {item} (from {note})" for note, item in carry]
         lines += ["", "## Dependencies", "", "What each item depended on in "
@@ -2347,6 +2362,38 @@ def check_history(c: CheckCtx) -> list[str]:
     return out
 
 
+def _source_of(n: Note) -> str | None:
+    """The kb an imported note came from: the directory part of its origin."""
+    o = origin_path(n.origin)
+    return str(Path(o).parent) if o else None
+
+
+def check_overlap(c: CheckCtx) -> list[str]:
+    """Two notes that may describe the same thing, of different origin: one
+    imported and one not, or imported from two sources. Held until one
+    supersedes the other or one names the other in `distinct:`, so an import
+    does not end with two answers to "how is it now". Notes of one origin were
+    never compared at import, and a kb that imported nothing is not checked."""
+    if not any(n.origin for n in c.notes):
+        return []
+    sup = {(n.name, r.strip()) for n in c.notes
+           for r in n.supersedes.replace(",", " ").split() if r.strip()}
+    dis = {(n.name, r.strip()) for n in c.notes
+           for r in (n.distinct or "").replace(",", " ").split() if r.strip()}
+    resolved = sup | dis
+    by_name = {n.name: n for n in c.notes}
+    out = []
+    for x, y, why in overlap_pairs(c.notes, c.notes):
+        if x > y or _source_of(by_name[x]) == _source_of(by_name[y]):
+            continue
+        if (x, y) in resolved or (y, x) in resolved:
+            continue
+        out.append(f"{x} and {y} may describe the same thing ({why}) — keep "
+                   f"one: `supersedes:` on the one that is right, or "
+                   f"`distinct: {y}` on {x} if they differ")
+    return out
+
+
 def check_state_exists(c: CheckCtx) -> list[str]:
     if len(c.notes) >= 3 and not any(n.kind == "state" for n in c.notes):
         return [f"{len(c.notes)} notes and no `state` — nothing answers 'what is "
@@ -2477,6 +2524,7 @@ CHECKS: list[tuple[str, "object"]] = [
     ("entry-point", check_entry_point),
     ("charter", check_charter),
     ("history", check_history),
+    ("overlap", check_overlap),
     ("git-decision", check_git_decision),
     ("state-exists", check_state_exists),
     ("whitespace", check_whitespace),

@@ -3483,6 +3483,34 @@ class Import(Base):
         self.assertIn("switch the gateway off", text)
         self.assertIn("] open in 01-now-2026-01-01.md", text)
 
+    def test_plan_finds_open_work_under_a_russian_heading(self):
+        # A real snapshot wrote "## Что открыто"; only "## Open" was read.
+        src = self.source()
+        self.note(src, "01-now-2026-01-01.md", kind="state",
+                  body="## Что сделано\n\nx\n\n## Что открыто\n\n- выключить шлюз")
+        self.target()
+        self.assertIn("выключить шлюз", self.plan(src)[1].read_text(encoding="utf-8"))
+
+    def test_an_open_section_without_bullets_is_one_conflict(self):
+        # The same snapshot kept its open work as a numbered list in a code
+        # block. Nothing to split into items, and nothing may go unasked.
+        src = self.source()
+        self.note(src, "01-now-2026-01-01.md", kind="state",
+                  body="## Open\n\n```\n1  first thing\n2  second thing\n```")
+        self.note(src, "02-later-2026-01-02.md", kind="state",
+                  body="## Open\n\n1. numbered one\n2. numbered two")
+        self.target()
+        text = self.plan(src)[1].read_text(encoding="utf-8")
+        self.assertEqual(text.count("] open in 02-later-2026-01-02.md"), 2)
+        src2 = self.tmp / "beta"
+        src2.mkdir()
+        root = self.make_kb(cwd=src2)
+        self.fill_overview(root)
+        self.note(root, "01-now-2026-01-01.md", kind="state",
+                  body="## Open\n\n```\n1  first thing\n2  second thing\n```")
+        text = self.plan(root)[1].read_text(encoding="utf-8")
+        self.assertEqual(text.count("] open in 01-now-2026-01-01.md"), 1)
+
     def test_plan_conflict_for_an_unfinished_plan(self):
         src = self.source()
         self.note(src, "01-next.md", kind="plan", body="## Order\n\n1. later")
@@ -3595,6 +3623,21 @@ class Import(Base):
                 if str(self.src_proj) in line:
                     self.assertTrue(line.startswith("origin: "), f"{p.name}: {line}")
         self.assertIn("/srv/new/main.py", (tgt / "02-a.md").read_text(encoding="utf-8"))
+
+    def test_handover_and_journal_name_the_source_by_name_only(self):
+        # Found on a copy of a real kb: the handover's first line carried the
+        # source's absolute path, outside any `origin:`.
+        src = self.source()
+        self.note(src, "01-now-2026-01-01.md", kind="state",
+                  body="## Done\n\nx\n\n## Open\n\n- one thing")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.answer(path, c1="carry")
+        self.apply(path)
+        for p in tgt.glob("*.md"):
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if str(self.src_proj) in line:
+                    self.assertTrue(line.startswith("origin: "), f"{p.name}: {line}")
 
     def test_apply_rewrites_links_in_code_blocks(self):
         src = self.source()
@@ -3768,6 +3811,54 @@ class Import(Base):
         self.apply(self.plan(src)[1])
         mtime = (tgt / "02-a.md").stat().st_mtime
         self.assertEqual(date.fromtimestamp(mtime).isoformat(), "2026-01-05")
+
+    # iteration 4: an overlap stays a finding until it is resolved ----------
+
+    def overlapping(self, choice):
+        src = self.source()
+        self.note(src, "01-logs.md", sources="app/log.py", body="the new fact")
+        tgt = self.target()
+        self.note(tgt, "02-logging.md", sources="app/log.py", body="the old fact")
+        self.kb("sync", expect=0)
+        path = self.plan(src)[1]
+        self.answer(path, c1=choice)
+        self.apply(path)
+        return tgt
+
+    def test_overlap_after_import_is_a_finding(self):
+        self.overlapping("manual")
+        res = self.kb("check", expect=3)
+        self.assertIn("03-logs.md", res.stdout)
+        self.assertIn("02-logging.md", res.stdout)
+
+    def test_supersedes_resolves_an_overlap(self):
+        tgt = self.overlapping("manual")
+        p = tgt / "03-logs.md"
+        p.write_text(p.read_text(encoding="utf-8").replace(
+            "kind: reference", "kind: reference\nsupersedes: 02-logging.md", 1),
+            encoding="utf-8")
+        self.kb("sync", expect=0)
+        self.kb("check", expect=0)
+
+    def test_distinct_resolves_an_overlap(self):
+        self.overlapping("distinct")
+        self.kb("check", expect=0)
+
+    def test_overlap_without_origin_is_not_checked(self):
+        # Kbs that never imported anything are not touched by this check.
+        tgt = self.target()
+        self.note(tgt, "02-a.md", sources="app/log.py")
+        self.note(tgt, "03-b.md", sources="app/log.py")
+        self.kb("sync", expect=0)
+        self.kb("check", expect=0)
+
+    def test_two_notes_of_one_source_sharing_sources_are_clean(self):
+        src = self.source()
+        self.note(src, "01-a.md", sources="app/log.py", title="parsing")
+        self.note(src, "02-b.md", sources="app/log.py", title="shipping")
+        self.target()
+        self.apply(self.plan(src)[1])
+        self.kb("check", expect=0)
 
 
 if __name__ == "__main__":
