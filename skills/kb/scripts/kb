@@ -428,6 +428,10 @@ class Note:
     # What the note describes, raw from front matter: `verify` names the note
     # when one of these changed after it (kb/24-sources-staleness.md).
     sources: str | None = None      # None: no `sources:` key at all
+    # Where an imported note came from, and the target note it was ruled not to
+    # overlap with: raw front matter, like `sources` (kb/30-import-and-history.md).
+    origin: str | None = None
+    distinct: str | None = None
 
     @property
     def name(self) -> str:
@@ -571,6 +575,8 @@ def load_notes(root: Path) -> list[Note]:
             lines=text.count("\n") + 1,
             chars=len(text),
             sources=meta.get("sources"),
+            origin=meta.get("origin"),
+            distinct=meta.get("distinct"),
         ))
     return notes
 
@@ -1529,6 +1535,311 @@ def cmd_amend(args) -> int:
     write_keeping_endings(note.path, text)
     print(f"{name} entry {args.entry} ({e.date}): seal {e.sha or 'none'} → {new}")
     return 0
+
+
+# ── import: carry notes from one kb into another ───────────────────────────
+#
+# Two steps, the way `terraform plan -out` works: `--plan` reads both kbs,
+# writes the whole plan to a file and prints a short summary; `--apply <file>`
+# carries out exactly that file and refuses if either kb changed since. The
+# source is only read. After the import the target depends on it in nothing
+# but the text of `origin:` (kb/30-import-and-history.md).
+FATES = ("import", "history", "skip")
+CONFLICT_OPTIONS = {
+    "link": [("import", "import the linked note too"),
+             ("unlink", "the link becomes the linked note's title, as text"),
+             ("skip", "do not import the note that holds the link")],
+    "overlap": [("distinct", "both stay; they describe different things"),
+                ("target", "the target note is right; this one goes to the journal"),
+                ("source", "this one is right; it supersedes the target note, "
+                           "whose text goes to the journal"),
+                ("manual", "import both and merge them by hand; `check` "
+                           "reports the pair until then")],
+    "path": [("relocate", "replace the path: write `relocate <new path>`"),
+             ("keep", "keep it as text, as history"),
+             ("cut", "remove the line that holds it")],
+    "open": [("carry", "into the handover `plan` of the target"),
+             ("done", "already done; only in the journal"),
+             ("drop", "not carried over")],
+}
+DONE_RE = re.compile(r"(?im)^\**\s*(Выполнено|Done)\b")
+NOTE_NAME_RE = re.compile(r"(?<![\w.-])(\d{2,}-[A-Za-z0-9._-]+\.md)\b")
+ABS_PATH_RE = re.compile(r"(?<![\w.~-])/[^\s`'\"()<>\[\]{},;]+")
+
+
+@dataclass
+class ImportItem:
+    src: Path
+    fate: str           # import | history | skip
+
+
+@dataclass
+class Conflict:
+    num: int
+    kind: str           # link | overlap | path | open
+    note: str
+    detail: str
+    options: list[str]
+    choice: str | None  # None = `choice: ?`; `relocate` keeps its path
+
+
+@dataclass
+class ImportPlan:
+    source: Path
+    target: Path
+    source_print: str
+    target_print: str
+    items: list[ImportItem]
+    conflicts: list[Conflict]
+
+
+def kb_at(path: Path) -> Path | None:
+    """The notes directory a path names: itself when it holds the overview
+    (flat, or `…/kb` given directly), else its `kb/` or `.kb/`."""
+    p = absolute(path)
+    for cand in (p, *(p / d for d in NOTES_DIRS)):
+        if (cand / OVERVIEW).is_file():
+            return cand
+    return None
+
+
+def fingerprint(root: Path) -> str:
+    """Names and bytes of the notes and the overview, in name order."""
+    h = hashlib.sha256()
+    for p in sorted(root.glob("*.md")):
+        if p.name == OVERVIEW or NAME_RE.match(p.name):
+            h.update(p.name.encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def origin_path(raw: str | None) -> str | None:
+    """`origin: /srv/alpha/12-x.md, 2026-12-18` → `/srv/alpha/12-x.md`."""
+    if not raw:
+        return None
+    return raw.rsplit(",", 1)[0].strip() if "," in raw else raw.strip()
+
+
+ORIGIN_LINE_RE = re.compile(r"(?m)^origin: (.+?), \d{4}-\d{2}-\d{2}\s*$")
+
+
+def known_origins(notes: list[Note]) -> set[str]:
+    """Every source file the target already holds: the `origin:` of imported
+    notes and the `origin:` line of each journal entry."""
+    out = {origin_path(n.origin) for n in notes if n.origin}
+    for n in notes:
+        if n.kind == "history":
+            out |= set(ORIGIN_LINE_RE.findall(n.text))
+    return {o for o in out if o}
+
+
+def _title_words(title: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", title.lower()) if len(w) > 3}
+
+
+def overlap_pairs(a: list[Note], b: list[Note]) -> list[tuple[str, str, str]]:
+    """Candidate pairs, one from each list, that may describe the same thing:
+    shared `sources:`, shared cited paths, titles with three or more common
+    words longer than three letters. Cheap and deterministic; the judgement
+    is the assistant's, not this function's."""
+    out = []
+    for x in a:
+        if x.kind not in SOURCED_KINDS:
+            continue
+        for y in b:
+            if y.kind not in SOURCED_KINDS or x.path == y.path:
+                continue
+            common = set(note_sources(x)) & set(note_sources(y))
+            if common:
+                out.append((x.name, y.name, "shared sources: "
+                            + ", ".join(sorted(common))))
+                continue
+            paths = ({p for p in CITED_RE.findall(x.text) if "/" in p}
+                     & {p for p in CITED_RE.findall(y.text) if "/" in p})
+            if paths:
+                out.append((x.name, y.name, "shared paths: "
+                            + ", ".join(sorted(paths))))
+                continue
+            words = _title_words(x.title) & _title_words(y.title)
+            if len(words) >= 3:
+                out.append((x.name, y.name, "similar titles: "
+                            + ", ".join(sorted(words))))
+    return out
+
+
+def _open_items(text: str) -> list[str]:
+    """The top-level bullets of a `## Open` section."""
+    out, inside = [], False
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            inside = line[3:].strip().lower() == "open"
+            continue
+        if inside and line.startswith(("- ", "* ")):
+            out.append(line[2:].strip())
+    return out
+
+
+def find_conflicts(src_notes: list[Note], items: list[ImportItem],
+                   tgt_notes: list[Note], source_project: Path,
+                   source_root: Path | None = None) -> list[Conflict]:
+    """What a person has to decide before the plan can be applied. Found the
+    same way at `--plan` and again at `--apply`, from the fates in the file."""
+    fate = {i.src.name: i.fate for i in items}
+    by_name = {n.name: n for n in src_notes}
+    raw: list[tuple[str, str, str]] = []
+    imported = [n for n in src_notes if fate.get(n.name) == "import"]
+    for n in imported:
+        refs = set(NOTE_NAME_RE.findall(n.text)) - {n.name}
+        for ref in sorted(refs):
+            if ref in by_name and fate.get(ref) == "skip":
+                raw.append(("link", n.name, f"links {ref}, which is not imported"))
+    for x, y, why in overlap_pairs(imported, tgt_notes):
+        raw.append(("overlap", x, f"may describe the same as {y} in the target "
+                                  f"({why})"))
+    prefix = str(source_project).rstrip("/") + "/"
+    for n in imported:
+        seen = set()
+        for p in ABS_PATH_RE.findall(n.text):
+            p = p.rstrip(".:")
+            if (p + "/").startswith(prefix) and p not in seen:
+                seen.add(p)
+                raw.append(("path", n.name, p))
+    cur = current_state(src_notes)
+    if cur and fate.get(cur.name) != "skip":
+        raw += [("open", cur.name, item) for item in _open_items(cur.text)]
+    for n in src_notes:
+        if n.kind == "plan" and fate.get(n.name) != "skip" \
+                and not DONE_RE.search(n.text):
+            raw.append(("open", n.name, f"unfinished plan: {n.title}"))
+    return [Conflict(i, kind, note, detail,
+                     [o for o, _ in CONFLICT_OPTIONS[kind]], None)
+            for i, (kind, note, detail) in enumerate(raw, 1)]
+
+
+def plan_path(source: Path) -> Path:
+    project = project_of(source)
+    sha8 = hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:8]
+    return Path(tempfile.gettempdir()) / f"kb-import-{project.name}-{sha8}.plan"
+
+
+def plan_import(source: Path, target: Path) -> ImportPlan:
+    src_notes, tgt_notes = load_notes(source), load_notes(target)
+    secrets, _ = find_secrets(source, src_notes, external=False)
+    if secrets:
+        print("import refused, nothing written — a credential in the source:",
+              file=sys.stderr)
+        for s in secrets:
+            print(f"  ! {s}", file=sys.stderr)
+        sys.exit(4)
+    project = project_of(source)
+    held = known_origins(tgt_notes)
+    again = [n.name for n in src_notes if f"{project}/{n.name}" in held]
+    if again:
+        die(f"already imported into {target}: {', '.join(again)} — the same "
+            "`origin:` is there. Importing twice would make two copies of one "
+            "fact; remove those from the target first if a fresh copy is meant")
+    items = [ImportItem(n.path, "history" if n.kind in ("state", "plan")
+                        else "import") for n in src_notes]
+    return ImportPlan(source, target, fingerprint(source), fingerprint(target),
+                      items, find_conflicts(src_notes, items, tgt_notes,
+                                            project, source))
+
+
+def write_plan(plan: ImportPlan, path: Path) -> None:
+    lines = [
+        "# kb import plan. Edit the fates (import | history | skip) and answer",
+        "# every `choice:` below with a number or a name, then:",
+        f"#   kb import --apply {path}",
+        f"# source: {plan.source}",
+        f"# target: {plan.target}",
+        f"# source-print: {plan.source_print}",
+        f"# target-print: {plan.target_print}",
+        "",
+    ]
+    lines += [f"{i.src.name}  {i.fate}" for i in plan.items]
+    for c in plan.conflicts:
+        lines += ["", f"[conflict {c.num}] {c.kind} in {c.note}: «{c.detail}»"]
+        lines += [f"  {k} {name} — {why}" for k, (name, why)
+                  in enumerate(CONFLICT_OPTIONS[c.kind], 1)]
+        lines.append(f"choice: {c.choice or '?'}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+CONFLICT_HEAD_RE = re.compile(r"^\[conflict (\d+)\] (\w+) in (\S+): «(.*)»$")
+ITEM_RE = re.compile(r"^(\S+\.md)\s+(\S+)\s*$")
+
+
+def read_plan(path: Path) -> ImportPlan:
+    head: dict[str, str] = {}
+    items, conflicts = [], []
+    cur = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("# ") and ":" in line and not items and not conflicts:
+            k, _, v = line[2:].partition(":")
+            head[k.strip()] = v.strip()
+        elif (m := CONFLICT_HEAD_RE.match(line)):
+            kind = m.group(2)
+            cur = Conflict(int(m.group(1)), kind, m.group(3), m.group(4),
+                           [o for o, _ in CONFLICT_OPTIONS.get(kind, [])], None)
+            conflicts.append(cur)
+        elif line.startswith("choice:") and cur is not None:
+            v = line[7:].strip()
+            if v.isdigit() and 1 <= int(v) <= len(cur.options):
+                v = cur.options[int(v) - 1]
+            cur.choice = None if v in ("", "?") else v
+        elif cur is None and (m := ITEM_RE.match(line)):
+            items.append((m.group(1), m.group(2)))
+    for key in ("source", "target", "source-print", "target-print"):
+        if key not in head:
+            die(f"{path} is not a kb import plan: no `# {key}:` line")
+    source = Path(head["source"])
+    return ImportPlan(source, Path(head["target"]), head["source-print"],
+                      head["target-print"],
+                      [ImportItem(source / n, f) for n, f in items], conflicts)
+
+
+def import_summary(plan: ImportPlan, path: Path) -> None:
+    counts = {f: sum(1 for i in plan.items if i.fate == f) for f in FATES}
+    print(f"plan: {path}")
+    print(f"  from {plan.source}")
+    print(f"  into {plan.target}")
+    print("  notes: " + ", ".join(f"{v} {k}" for k, v in counts.items()))
+    by_kind: dict[str, int] = {}
+    for c in plan.conflicts:
+        by_kind[c.kind] = by_kind.get(c.kind, 0) + 1
+    print(f"  conflicts: {len(plan.conflicts)}"
+          + (" (" + ", ".join(f"{k} {v}" for k, v in by_kind.items()) + ")"
+             if by_kind else ""))
+    shown = plan.conflicts[:10]
+    for c in shown:
+        detail = c.detail if len(c.detail) <= 60 else c.detail[:57] + "…"
+        print(f"    [{c.num}] {c.kind} in {c.note}: {detail}")
+    if len(plan.conflicts) > len(shown):
+        print(f"    … {len(plan.conflicts) - len(shown)} more in the file")
+    print("  next: set the fates and answer each `choice:` in the file, then "
+          f"`kb import --apply {path}`")
+
+
+def cmd_import(args) -> int:
+    if args.apply:
+        return cmd_import_apply(args)
+    if not args.source or not args.plan:
+        die("usage: kb import <source kb> --plan [--into <target kb>]  |  "
+            "kb import --apply <plan file>")
+    source = kb_at(Path(args.source))
+    if source is None:
+        die(f"no kb at {args.source} — no {OVERVIEW} there or in its kb/ or .kb/")
+    target = absolute(find_root(args.into or args.dir))
+    if source == target:
+        die(f"{source} is the target itself")
+    plan = plan_import(source, target)
+    path = plan_path(source)
+    write_plan(plan, path)
+    import_summary(plan, path)
+    return 0
+
+
+def cmd_import_apply(args) -> int:
+    die("`kb import --apply` is not available yet")
 
 
 def route_drift(root: Path, notes: list[Note]) -> tuple[Path, str] | None:
@@ -4070,6 +4381,16 @@ def main() -> int:
     p.add_argument("file", help="the history note, e.g. 07-history.md")
     p.add_argument("entry", type=int, help="entry number, 1 = the first in the note")
     p.set_defaults(fn=cmd_amend)
+
+    p = with_dir(sub.add_parser(
+        "import", help="carry notes from another kb: --plan, then --apply"))
+    p.add_argument("source", nargs="?", help="the kb to read from (only read)")
+    p.add_argument("--plan", action="store_true",
+                   help="write the plan file and a summary; change nothing")
+    p.add_argument("--into", help="target kb (default: the kb of this directory)")
+    p.add_argument("--apply", metavar="PLAN",
+                   help="carry out exactly this plan file")
+    p.set_defaults(fn=cmd_import, no_sync=False)
 
     p = with_dir(sub.add_parser("brief", help="the notes verbatim: overview + current snapshot, no summarising"))
     p.set_defaults(fn=cmd_brief)

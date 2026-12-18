@@ -3368,5 +3368,177 @@ class History(Base):
         self.kb("check", expect=0)
 
 
+# ── import: carry notes from one kb into another ────────────────────────────
+
+class Import(Base):
+    """`kb import <source> --plan` writes a plan file and changes nothing;
+    `kb import --apply <file>` carries out exactly that plan
+    (kb/30-import-and-history.md, kb/31 iterations 2-4)."""
+
+    def setUp(self):
+        super().setUp()
+        # The plan goes to the temp directory; each test gets its own.
+        self.env = {"TMPDIR": str(self.tmp)}
+        self.src_proj = self.tmp / "alpha"
+        self.src_proj.mkdir()
+
+    def note(self, root, name, kind="reference", title=None, body="text",
+             **extra):
+        title = title or name.removesuffix(".md")
+        fm = ["---", f"title: {title}", f"kind: {kind}",
+              f"updated: {extra.pop('updated', '2026-01-05')}"]
+        fm += [f"{k}: {v}" for k, v in extra.items()]
+        fm += ["---", "", f"# {title}", "", body, ""]
+        path = root / name
+        path.write_text("\n".join(fm), encoding="utf-8")
+        return path
+
+    def source(self):
+        root = self.make_kb(cwd=self.src_proj)
+        self.fill_overview(root)
+        return root
+
+    def target(self):
+        root = self.make_kb()
+        self.fill_overview(root)
+        self.note(root, "01-now-2026-02-01.md", kind="state",
+                  title="where the target stands",
+                  body="## Done\n\nnothing\n\n## Open\n\nnothing")
+        self.kb("sync", expect=0)
+        return root
+
+    def imp(self, *argv, expect=None, cwd=None):
+        return self.kb("import", *argv, expect=expect, env=self.env, cwd=cwd)
+
+    def plan(self, src_root, expect=0, cwd=None):
+        res = self.imp(str(src_root), "--plan", expect=expect, cwd=cwd)
+        line = next((l for l in res.stdout.splitlines()
+                     if l.startswith("plan: ")), None)
+        return res, (Path(line[6:].strip()) if line else None)
+
+    def snapshot(self, *dirs):
+        return {p: p.read_bytes() for d in dirs for p in sorted(d.rglob("*"))
+                if p.is_file()}
+
+    # iteration 2: --plan ----------------------------------------------------
+
+    def test_plan_writes_a_file_and_a_short_summary(self):
+        src = self.source()
+        for i in range(1, 301):
+            self.note(src, f"{i:03d}-n{i}.md", title=f"note number {i}")
+        self.target()
+        res, path = self.plan(src)
+        self.assertLessEqual(len(res.stdout.splitlines()), 20)
+        self.assertIsNotNone(path)
+        rows = [l for l in path.read_text(encoding="utf-8").splitlines()
+                if l.endswith("  import")]
+        self.assertEqual(len(rows), 300)
+
+    def test_plan_changes_nothing(self):
+        src = self.source()
+        self.note(src, "01-a.md", body="a fact")
+        tgt = self.target()
+        before = self.snapshot(src, tgt)
+        self.plan(src)
+        self.assertEqual(self.snapshot(src, tgt), before)
+
+    def test_plan_default_fates(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.note(src, "02-why.md", kind="decision")
+        self.note(src, "03-then-2026-01-01.md", kind="state")
+        self.note(src, "04-next.md", kind="plan", body="**Done:** all of it")
+        self.target()
+        text = self.plan(src)[1].read_text(encoding="utf-8")
+        for row in ("01-a.md  import", "02-why.md  import",
+                    "03-then-2026-01-01.md  history", "04-next.md  history"):
+            self.assertIn(row, text)
+
+    def test_plan_conflict_for_a_link_to_a_skipped_note(self):
+        find = getattr(kb_cli, "find_conflicts", None)
+        self.assertIsNotNone(find, "find_conflicts is missing")
+        src = self.source()
+        self.note(src, "01-a.md", body="see `02-b.md`")
+        self.note(src, "02-b.md")
+        notes = kb_cli.load_notes(src)
+        items = [kb_cli.ImportItem(src / "01-a.md", "import"),
+                 kb_cli.ImportItem(src / "02-b.md", "skip")]
+        found = find(notes, items, [], self.src_proj, src)
+        self.assertEqual([(c.kind, c.note) for c in found], [("link", "01-a.md")])
+
+    def test_plan_conflict_for_a_path_inside_the_source_project(self):
+        src = self.source()
+        self.note(src, "01-a.md", body=f"The entry is `{self.src_proj}/app/main.py`.")
+        self.target()
+        text = self.plan(src)[1].read_text(encoding="utf-8")
+        self.assertIn("] path in 01-a.md", text)
+
+    def test_plan_conflict_for_open_work_of_the_current_state(self):
+        src = self.source()
+        self.note(src, "01-now-2026-01-01.md", kind="state",
+                  body="## Done\n\nx\n\n## Open\n\n- switch the gateway off")
+        self.target()
+        text = self.plan(src)[1].read_text(encoding="utf-8")
+        self.assertIn("switch the gateway off", text)
+        self.assertIn("] open in 01-now-2026-01-01.md", text)
+
+    def test_plan_conflict_for_an_unfinished_plan(self):
+        src = self.source()
+        self.note(src, "01-next.md", kind="plan", body="## Order\n\n1. later")
+        self.target()
+        self.assertIn("] open in 01-next.md",
+                      self.plan(src)[1].read_text(encoding="utf-8"))
+
+    def test_plan_conflict_for_overlap(self):
+        src = self.source()
+        self.note(src, "01-logs.md", sources="app/log.py")
+        tgt = self.target()
+        self.note(tgt, "02-logging.md", sources="app/log.py")
+        self.kb("sync", expect=0)
+        text = self.plan(src)[1].read_text(encoding="utf-8")
+        self.assertIn("] overlap in 01-logs.md", text)
+        self.assertIn("02-logging.md", text)
+
+    def test_plan_refuses_a_secret(self):
+        src = self.source()
+        token = "xox" + "b-" + "2" * 12 + "-" + "a" * 10
+        self.note(src, "01-a.md", body=f"token {token}")
+        self.target()
+        res, path = self.plan(src, expect=4)
+        self.assertIsNone(path)
+
+    def test_plan_summary_counts_conflicts(self):
+        src = self.source()
+        self.note(src, "01-a.md", body=f"`{self.src_proj}/x/y.py`")
+        self.note(src, "02-next.md", kind="plan", body="1. later")
+        self.target()
+        self.assertIn("conflicts: 2", self.plan(src)[0].stdout)
+
+    def test_plan_from_a_flat_source(self):
+        flat = self.tmp / "flat"
+        flat.mkdir()
+        self.kb("init", "--dir", ".", cwd=flat,
+                env={"KB_ALLOW_EXISTING": "1"}, expect=0)
+        self.fill_overview(flat)
+        self.note(flat, "01-a.md")
+        self.target()
+        res, path = self.plan(flat)
+        self.assertIn("01-a.md  import", path.read_text(encoding="utf-8"))
+        self.assertIn("kb-import-flat-", path.name)
+
+    def test_plan_files_of_two_kb_dirs_do_not_collide(self):
+        paths = []
+        for name in ("a", "b"):
+            proj = self.tmp / "srv" / name
+            proj.mkdir(parents=True)
+            root = self.make_kb(cwd=proj)
+            self.fill_overview(root)
+            self.note(root, "01-x.md", title=f"x of {name}")
+        self.target()
+        for name in ("a", "b"):
+            paths.append(self.plan(self.tmp / "srv" / name / "kb")[1])
+        self.assertNotEqual(paths[0], paths[1])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1)
