@@ -1838,9 +1838,240 @@ def cmd_import(args) -> int:
     return 0
 
 
-def cmd_import_apply(args) -> int:
-    die("`kb import --apply` is not available yet")
+def fm_set(text: str, key: str, value: str, append: bool = False) -> str:
+    """Add `key: value` to the front matter; with `append`, join an existing
+    value with a comma (as `supersedes:` lists several)."""
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != FM_FENCE:
+        return text
+    end = next((i for i, l in enumerate(lines[1:], 1) if l.strip() == FM_FENCE),
+               None)
+    if end is None:
+        return text
+    for i in range(1, end):
+        if lines[i].partition(":")[0].strip() == key:
+            old = lines[i].partition(":")[2].strip()
+            lines[i] = f"{key}: {old}, {value}" if append and old else f"{key}: {value}"
+            return "\n".join(lines)
+    lines.insert(end, f"{key}: {value}")
+    return "\n".join(lines)
 
+
+def note_body(text: str) -> str:
+    return parse_front_matter(text.replace("\r\n", "\n"))[1].strip("\n")
+
+
+def entry_date(n: Note) -> str:
+    m = DATE_IN_NAME_RE.search(n.name)
+    return m.group(1) if m else n.updated
+
+
+def _bad_choice(c: Conflict) -> bool:
+    if c.choice is None:
+        return True
+    word, _, rest = c.choice.partition(" ")
+    if word not in c.options:
+        return True
+    return word == "relocate" and not rest.strip()
+
+
+def _key(c: Conflict) -> tuple[str, str, str]:
+    return (c.kind, c.note, c.detail)
+
+
+def append_conflicts(path: Path, plan: ImportPlan, new: list[Conflict]) -> None:
+    start = max((c.num for c in plan.conflicts), default=0)
+    for i, c in enumerate(new, start + 1):
+        c.num = i
+    lines = []
+    for c in new:
+        lines += ["", f"[conflict {c.num}] {c.kind} in {c.note}: «{c.detail}»"]
+        lines += [f"  {k} {name} — {why}" for k, (name, why)
+                  in enumerate(CONFLICT_OPTIONS[c.kind], 1)]
+        lines.append("choice: ?")
+    with path.open("a", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def apply_plan(plan: ImportPlan) -> list[Path]:
+    """Everything is built in memory first and written only when all of it
+    went through: a refusal halfway would leave a target nobody planned."""
+    source, target = plan.source, plan.target
+    project = project_of(source)
+    today = date.today().isoformat()
+    src_notes = {n.name: n for n in load_notes(source)}
+    tgt_notes = load_notes(target)
+    fate = {i.src.name: i.fate for i in plan.items if i.src.name in src_notes}
+
+    # Choices that change what happens to a whole note come first.
+    unlink: dict[str, set[str]] = {}
+    paths: dict[str, list[tuple[str, str]]] = {}
+    carry: list[tuple[str, str]] = []
+    extra_fm: dict[str, list[tuple[str, str, bool]]] = {}
+    displaced: list[Note] = []          # target notes whose text goes to the journal
+    for c in plan.conflicts:
+        word, _, rest = (c.choice or "").partition(" ")
+        if c.kind == "link":
+            ref = c.detail.split()[1].rstrip(",")
+            if word == "import":
+                fate[ref] = "import"
+            elif word == "unlink":
+                unlink.setdefault(c.note, set()).add(ref)
+            elif word == "skip":
+                fate[c.note] = "skip"
+        elif c.kind == "overlap":
+            m = re.search(r"same as (\S+) in the target", c.detail)
+            other = m.group(1) if m else ""
+            if word == "distinct":
+                extra_fm.setdefault(c.note, []).append(("distinct", other, True))
+            elif word == "target":
+                fate[c.note] = "history"
+            elif word == "source":
+                extra_fm.setdefault(c.note, []).append(("supersedes", other, True))
+                displaced += [n for n in tgt_notes if n.name == other]
+        elif c.kind == "path":
+            paths.setdefault(c.note, []).append((c.detail, word + (
+                " " + rest.strip() if rest.strip() else "")))
+        elif c.kind == "open" and word == "carry":
+            carry.append((c.note, c.detail))
+
+    num = max((n.num for n in tgt_notes), default=0)
+    rename: dict[str, str] = {}
+    imported = [src_notes[name] for name in src_notes if fate.get(name) == "import"]
+    for n in imported:
+        num += 1
+        rename[n.name] = f"{num:02d}-{n.slug}.md"
+    to_journal = [src_notes[name] for name in src_notes
+                  if fate.get(name) == "history"]
+    journal_name = None
+    if to_journal or displaced:
+        num += 1
+        journal_name = f"{num:02d}-history-from-{project.name}.md"
+        for n in to_journal:
+            rename[n.name] = journal_name
+    handover_name = None
+    if carry:
+        num += 1
+        handover_name = f"{num:02d}-handover-from-{project.name}.md"
+
+    writes: dict[Path, str] = {}
+    mtimes: dict[Path, str] = {}
+    warnings = []
+    for n in imported:
+        text = n.text.replace("\r\n", "\n")
+        for ref in unlink.get(n.name, ()):
+            title = src_notes[ref].title if ref in src_notes else ref
+            text = text.replace(ref, title)
+        for old, how in paths.get(n.name, ()):
+            if how.startswith("relocate "):
+                text = text.replace(old, how[len("relocate "):].strip())
+            elif how == "cut":
+                text = "\n".join(l for l in text.split("\n") if old not in l)
+        text = NOTE_NAME_RE.sub(lambda m: rename.get(m.group(1), m.group(1)), text)
+        for key, value, append in extra_fm.get(n.name, ()):
+            text = fm_set(text, key, value, append)
+        text = fm_set(text, "origin", f"{project}/{n.name}, {today}")
+        dest = target / rename[n.name]
+        writes[dest] = text
+        mtimes[dest] = n.updated
+        missing = [s for s in note_sources(n)
+                   if not resolve_source(project_of(target), s).exists()]
+        if missing:
+            warnings.append(f"{dest.name} lists sources missing here: "
+                            f"{', '.join(missing)} — `/kb save` corrects them")
+
+    if journal_name:
+        entries = []
+        for n in to_journal:
+            entries.append((entry_date(n), n.title,
+                            f"origin: {project}/{n.name}, {today}", note_body(n.text)))
+        for n in displaced:
+            entries.append((entry_date(n), f"{n.title} (replaced on import)",
+                            f"origin: {target}/{n.name}, {today}", note_body(n.text)))
+        entries.sort(key=lambda e: e[0])
+        title = f"what happened in {project.name}, carried over"
+        lines = [FM_FENCE, f"title: {title}", "kind: history", f"updated: {today}",
+                 FM_FENCE, "", f"# {title}", "",
+                 f"Carried over verbatim by `kb import` from {project} on {today}.",
+                 ""]
+        for day, head, origin, body in entries:
+            lines += [f"## {day} — {head}", "", origin, "", body, ""]
+        writes[target / journal_name] = seal_history("\n".join(lines))
+
+    if handover_name:
+        title = f"open work carried over from {project.name}"
+        lines = [FM_FENCE, f"title: {title}", "kind: plan", f"updated: {today}",
+                 FM_FENCE, "", f"# {title}", "", "## Order", "",
+                 f"Carried over by `kb import` from {project} on {today}. Check "
+                 "each item on this side before relying on it.", ""]
+        lines += [f"- {item} (from {note})" for note, item in carry]
+        lines += ["", "## Dependencies", "", "What each item depended on in "
+                  f"{project.name} may not exist here.", "", "## Done when", "",
+                  "Every item above is done here, dropped, or moved into a plan "
+                  "of this kb.", ""]
+        writes[target / handover_name] = "\n".join(lines)
+
+    clash = [p.name for p in writes if p.exists()]
+    if clash:
+        die(f"import refused, nothing written — would overwrite {', '.join(clash)}")
+    refuse_outside(target)
+    for p, text in writes.items():
+        p.write_text(text, encoding="utf-8")
+    for p, updated in mtimes.items():
+        try:
+            ts = datetime.fromisoformat(updated + "T12:00:00").timestamp()
+            os.utime(p, (ts, ts))
+        except ValueError:
+            pass
+    for n in displaced:
+        n.path.unlink()
+    for w in warnings:
+        print(f"warning: {w}")
+    return list(writes)
+
+
+def cmd_import_apply(args) -> int:
+    path = Path(args.apply)
+    if not path.is_file():
+        die(f"no plan file at {path}")
+    plan = read_plan(path)
+    here = absolute(find_root(args.dir))
+    if plan.target != here:
+        die(f"this plan is for {plan.target}, and the kb here is {here} — "
+            "run it from there, or make a new plan here")
+    if fingerprint(plan.source) != plan.source_print:
+        die(f"{plan.source} changed since the plan was made — nothing written; "
+            "run `kb import … --plan` again")
+    if fingerprint(plan.target) != plan.target_print:
+        die(f"{plan.target} changed since the plan was made — nothing written; "
+            "run `kb import … --plan` again")
+    bad_fate = [f"{i.src.name}  {i.fate}" for i in plan.items if i.fate not in FATES]
+    if bad_fate:
+        die("unknown fate — use import, history or skip:\n  " + "\n  ".join(bad_fate))
+    # The person may have changed a fate: a note somebody links to, now
+    # skipped, is a conflict the file does not hold yet.
+    again = find_conflicts(load_notes(plan.source), plan.items,
+                           load_notes(plan.target), project_of(plan.source),
+                           plan.source)
+    have = {_key(c) for c in plan.conflicts}
+    new = [c for c in again if _key(c) not in have]
+    if new:
+        append_conflicts(path, plan, new)
+        die(f"{len(new)} new conflict(s), added to the end of {path} — nothing "
+            "written. Answer them and apply again:\n  " + "\n  ".join(
+                f"[{c.num}] {c.kind} in {c.note}: {c.detail}" for c in new))
+    still = {_key(c) for c in again}
+    open_ = [c for c in plan.conflicts if _key(c) in still and _bad_choice(c)]
+    if open_:
+        die("unanswered or unknown choices — nothing written:\n  " + "\n  ".join(
+            f"[{c.num}] {c.kind} in {c.note}: choice {c.choice or '?'} "
+            f"(one of: {', '.join(c.options)})" for c in open_))
+    plan.conflicts = [c for c in plan.conflicts if _key(c) in still]
+    written = apply_plan(plan)
+    print(f"imported into {plan.target}: "
+          + ", ".join(sorted(p.name for p in written)))
+    args.dir = str(plan.target)
+    return cmd_sync(args)
 
 def route_drift(root: Path, notes: list[Note]) -> tuple[Path, str] | None:
     """The entry point's generated block and what it should say, when it differs.

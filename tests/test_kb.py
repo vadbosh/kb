@@ -24,6 +24,7 @@ the result depend on what happens to be installed.
 import importlib.machinery
 import importlib.util
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -3538,6 +3539,235 @@ class Import(Base):
         for name in ("a", "b"):
             paths.append(self.plan(self.tmp / "srv" / name / "kb")[1])
         self.assertNotEqual(paths[0], paths[1])
+
+    # iteration 3: --apply ---------------------------------------------------
+
+    def answer(self, path, **choices):
+        """`choices` maps a conflict number (as `c1`, `c2`) to its answer."""
+        out, num = [], None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("[conflict "):
+                num = int(line.split()[1].rstrip("]"))
+            if line.startswith("choice:") and f"c{num}" in choices:
+                line = f"choice: {choices[f'c{num}']}"
+            out.append(line)
+        path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+    def fate(self, path, name, fate):
+        text = path.read_text(encoding="utf-8")
+        text = re.sub(rf"(?m)^{re.escape(name)}\s+\S+$", f"{name}  {fate}", text)
+        path.write_text(text, encoding="utf-8")
+
+    def apply(self, path, expect=0, cwd=None):
+        return self.imp("--apply", str(path), expect=expect, cwd=cwd)
+
+    def tnote(self, tgt, start):
+        return next(p for p in sorted(tgt.glob("*.md"))
+                    if p.name.startswith(start))
+
+    def test_apply_copies_with_new_numbers_and_origin(self):
+        src = self.source()
+        self.note(src, "01-a.md", kind="decision", title="why a",
+                  updated="2026-01-03")
+        tgt = self.target()
+        self.apply(self.plan(src)[1])
+        text = (tgt / "02-a.md").read_text(encoding="utf-8")
+        self.assertIn("kind: decision", text)
+        self.assertIn("updated: 2026-01-03", text)
+        self.assertIn(f"origin: {self.src_proj}/01-a.md, ", text)
+
+    def test_apply_warns_about_sources_missing_in_target(self):
+        src = self.source()
+        self.note(src, "01-a.md", sources="app/x.py")
+        self.target()
+        res = self.apply(self.plan(src)[1])
+        self.assertIn("app/x.py", res.stdout)
+
+    def test_apply_leaves_no_path_into_the_source(self):
+        src = self.source()
+        self.note(src, "01-a.md", body=f"The entry is `{self.src_proj}/app/main.py`.")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.answer(path, c1="relocate /srv/new/main.py")
+        self.apply(path)
+        for p in tgt.glob("*.md"):
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if str(self.src_proj) in line:
+                    self.assertTrue(line.startswith("origin: "), f"{p.name}: {line}")
+        self.assertIn("/srv/new/main.py", (tgt / "02-a.md").read_text(encoding="utf-8"))
+
+    def test_apply_rewrites_links_in_code_blocks(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.note(src, "02-b.md", body="see `01-a.md`\n\n```\nopen 01-a.md\n```",
+                  supersedes="01-a.md")
+        tgt = self.target()
+        self.apply(self.plan(src)[1])
+        text = (tgt / "03-b.md").read_text(encoding="utf-8")
+        self.assertNotIn("01-a.md", text)
+        self.assertEqual(text.count("02-a.md"), 3)
+
+    def test_apply_refuses_after_the_source_changed(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        (src / "01-a.md").write_text((src / "01-a.md").read_text(
+            encoding="utf-8") + "\nmore\n", encoding="utf-8")
+        before = self.snapshot(tgt)
+        self.assertIn("changed since", self.apply(path, expect=1).stderr)
+        self.assertEqual(self.snapshot(tgt), before)
+
+    def test_apply_refuses_a_plan_for_another_kb(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.target()
+        path = self.plan(src)[1]
+        other = self.tmp / "other"
+        other.mkdir()
+        self.make_kb(cwd=other)
+        before = self.snapshot(other)
+        self.assertIn("this plan is for", self.apply(path, expect=1, cwd=other).stderr)
+        self.assertEqual(self.snapshot(other), before)
+
+    def test_as_history_keeps_each_state_verbatim(self):
+        src = self.source()
+        body = "## Done\n\n- `02-x.md` moved\n\n## Open\n\nnothing open"
+        state = self.note(src, "01-then-2026-01-01.md", kind="state",
+                          title="how it stood", body=body)
+        tgt = self.target()
+        self.apply(self.plan(src)[1])
+        journal = next(p for p in tgt.glob("*.md")
+                       if "kind: history" in p.read_text(encoding="utf-8"))
+        text = journal.read_text(encoding="utf-8")
+        self.assertIn("## 2026-01-01 — how it stood", text)
+        verbatim = state.read_text(encoding="utf-8").split("---\n", 2)[2].strip()
+        self.assertIn(verbatim, text)
+
+    def test_reimport_of_the_same_origin_is_refused(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.target()
+        self.apply(self.plan(src)[1])
+        self.plan(src, expect=1)
+
+    def test_after_apply_check_is_clean(self):
+        src = self.source()
+        self.note(src, "01-a.md", title="how the pipeline works")
+        self.note(src, "02-why.md", kind="decision", title="why fluent bit",
+                  body="see `01-a.md`")
+        self.note(src, "03-then-2026-01-01.md", kind="state", title="then",
+                  body="## Done\n\nx\n\n## Open\n\nnothing")
+        self.target()
+        self.apply(self.plan(src)[1])
+        self.kb("check", expect=0)
+
+    def test_apply_refuses_an_unanswered_conflict(self):
+        src = self.source()
+        self.note(src, "01-a.md", body=f"`{self.src_proj}/app/x.py`")
+        tgt = self.target()
+        before = self.snapshot(tgt)
+        res = self.apply(self.plan(src)[1], expect=1)
+        self.assertIn("[1] path", res.stderr)
+        self.assertEqual(self.snapshot(tgt), before)
+
+    def test_apply_carry_puts_open_work_into_the_handover(self):
+        src = self.source()
+        self.note(src, "01-now-2026-01-01.md", kind="state",
+                  body="## Done\n\nx\n\n## Open\n\n- switch the gateway off")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.answer(path, c1="carry")
+        self.apply(path)
+        handover = self.tnote(tgt, "03-")
+        text = handover.read_text(encoding="utf-8")
+        self.assertIn("kind: plan", text)
+        self.assertIn("switch the gateway off", text)
+
+    def test_apply_unlink_and_relocate_rewrite_the_text(self):
+        src = self.source()
+        self.note(src, "01-a.md", body=f"see `02-b.md` and `{self.src_proj}/x.py`")
+        self.note(src, "02-b.md", title="the b note")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "02-b.md", "skip")
+        self.apply(path, expect=1)          # the edit created a link conflict
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("] link in 01-a.md", text)
+        num = int(re.search(r"\[conflict (\d+)\] link", text).group(1))
+        self.answer(path, c1="relocate /srv/x.py", **{f"c{num}": "unlink"})
+        self.apply(path)
+        out = (tgt / "02-a.md").read_text(encoding="utf-8")
+        self.assertIn("the b note", out)
+        self.assertNotIn("02-b.md", out)
+        self.assertIn("/srv/x.py", out)
+
+    def test_apply_accepts_a_choice_by_number_or_name(self):
+        src = self.source()
+        self.note(src, "01-a.md", body=f"`{self.src_proj}/x.py`")
+        self.note(src, "02-next.md", kind="plan", body="1. later")
+        self.target()
+        path = self.plan(src)[1]
+        self.answer(path, c1="2", c2="drop")
+        self.apply(path)
+
+    def test_apply_refuses_a_conflict_the_edited_plan_creates(self):
+        src = self.source()
+        self.note(src, "01-a.md", body="see `02-b.md`")
+        self.note(src, "02-b.md")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "02-b.md", "skip")
+        before = self.snapshot(tgt)
+        res = self.apply(path, expect=1)
+        self.assertIn("link", res.stderr)
+        self.assertEqual(self.snapshot(tgt), before)
+
+    def test_history_entries_are_not_rewritten(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.note(src, "02-then-2026-01-01.md", kind="state", title="then",
+                  body=f"see `01-a.md` and `{self.src_proj}/app/x.py`")
+        tgt = self.target()
+        self.apply(self.plan(src)[1])
+        journal = self.tnote(tgt, "03-")
+        text = journal.read_text(encoding="utf-8")
+        self.assertIn("see `01-a.md`", text)
+        self.assertIn(f"{self.src_proj}/app/x.py", text)
+
+    def test_carry_writes_a_plan_and_the_current_state_stays(self):
+        src = self.source()
+        self.note(src, "01-now-2026-03-01.md", kind="state",
+                  body="## Done\n\nx\n\n## Open\n\n- one thing")
+        self.target()
+        path = self.plan(src)[1]
+        self.answer(path, c1="carry")
+        self.apply(path)
+        self.assertIn("current snapshot: 01-now-2026-02-01.md",
+                      self.kb("brief", expect=0).stdout)
+
+    def test_overlap_source_choice_keeps_the_displaced_text_in_history(self):
+        src = self.source()
+        self.note(src, "01-logs.md", sources="app/log.py", body="the new fact")
+        tgt = self.target()
+        self.note(tgt, "02-logging.md", sources="app/log.py", body="the old fact")
+        self.kb("sync", expect=0)
+        path = self.plan(src)[1]
+        self.answer(path, c1="source")
+        self.apply(path)
+        imported = (tgt / "03-logs.md").read_text(encoding="utf-8")
+        self.assertIn("supersedes: 02-logging.md", imported)
+        journals = [p.read_text(encoding="utf-8") for p in tgt.glob("*.md")
+                    if "kind: history" in p.read_text(encoding="utf-8")]
+        self.assertTrue(any("the old fact" in t for t in journals))
+
+    def test_imported_note_mtime_is_its_updated(self):
+        src = self.source()
+        self.note(src, "01-a.md", updated="2026-01-05")
+        tgt = self.target()
+        self.apply(self.plan(src)[1])
+        mtime = (tgt / "02-a.md").stat().st_mtime
+        self.assertEqual(date.fromtimestamp(mtime).isoformat(), "2026-01-05")
 
 
 if __name__ == "__main__":
