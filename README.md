@@ -10,6 +10,13 @@ Nothing about it is specific to code.
 [Русская версия](README.RU.md) · Full manual: [English](docs/kb.en.md) · [Русский](docs/kb.ru.md) · [Changelog](CHANGELOG.md)
 Using it from a terminal, without an assistant: [CLI guide](docs/cli.en.md) · [по-русски](docs/cli.ru.md)
 
+> [!NOTE]
+> **Merging knowledge bases.** When work moves to another directory, `kb import`
+> carries the old notes into the new kb without a tie to the old one. It writes
+> a plan file first, then applies exactly that plan. Snapshots become verbatim
+> entries of a `history` journal. What it is for, how to run it, what you get:
+> [merging one kb into another](docs/merge.en.md) · [по-русски](docs/merge.ru.md).
+
 **Just want to start?** → [Install](#install), then [Usage](#usage). Three steps.
 
 ---
@@ -351,6 +358,7 @@ CLI also works on its own if you prefer driving it by hand.
 | `kb verify` | suspicions: vanished paths, notes past their re-check age, work that outran the notes, notes older than their `sources:` |
 | `kb sync` | rebuild the index table from front matter; seal new `history` entries |
 | `kb amend <file> <N>` | re-seal entry N of a `history` note after a deliberate fix |
+| `kb import <source> --plan` · `--apply <file>` | carry notes from another kb: a plan file, then exactly that plan — [merging](docs/merge.en.md) |
 | `kb add <slug> --kind <k> --title "…"` | next numbered note + front matter + rebuild |
 | `kb outline [file]` | section map with weights — where the seams for a split are |
 | `kb list [--scan DIR] [--prune]` | every kb known on this machine |

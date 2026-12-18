@@ -84,6 +84,14 @@ so plainly, do not invent notes.
 task needs and no others — that column exists so you do not read everything. A
 row marked `⚠ ~Nk tokens` is expensive; open it only if the task needs it.
 
+A note with `origin:` in its front matter was carried over from another kb; the
+line says from where and when, and nothing in this kb reads that place. Treat
+it as this kb's own, but as written there: a fact it states about the other
+stream's systems was true there and may not be here. A `history` note is a
+journal — the date of its last entry is on its `brief` line. Its entries are
+the past on purpose; open one for why something is the way it is, never for
+how it is now.
+
 ## Step 3 — resuming an old session
 
 On `--resume` the conversation comes back, but the files may have moved on:

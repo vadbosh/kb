@@ -411,6 +411,7 @@ exclude rule does nothing for a tracked file.
 | `kb verify` | suspicions: vanished paths, notes gone stale, work that outran the notes, notes older than their `sources:`; exit 3 |
 | `kb sync` | rebuild the index table from front matter; seal new `history` entries |
 | `kb amend <file> <N>` | re-seal entry N of a `history` note after a deliberate fix |
+| `kb import <source> --plan` · `--apply <file>` | carry notes from another kb: a plan file, then exactly that plan — [merging](merge.en.md) |
 | `kb add <slug> --kind <k> --title "..."` | new file + front matter + rebuild |
 | `kb list [--scan DIR] [--prune]` | every known kb: where it lives, what is inside |
 | `kb streams [--sessions N]` | where this session stands, then which directories it touched — read from the transcript |

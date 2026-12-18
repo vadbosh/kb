@@ -427,6 +427,8 @@ decision to track them was not recorded`, `git: excluded` or
 | `kb verify` | advisory: vanished paths, notes nobody has revisited, work that outran the notes, notes older than their `sources:` |
 | `kb sync` | rebuild the index table from front matter; seal the `history` entries added since the last run |
 | `kb amend <file> <N>` | re-seal entry N of a `history` note after a deliberate fix; prints its date, the old seal and the new one |
+| `kb import <source> --plan [--into <kb>]` | read another kb and write the import plan to a file in the temp directory; a summary on screen; no note changes |
+| `kb import --apply <plan file>` | carry out exactly that plan; refuses, writing nothing, if either kb changed since — [merging](merge.en.md) |
 | `kb outline [file]` | section map with weights; no argument means every file over 400 lines |
 | `kb list [--scan DIR] [--prune]` | every kb known on this machine |
 | `kb streams [--sessions N]` | where this session stands, then which directories it touched — read from the transcript |

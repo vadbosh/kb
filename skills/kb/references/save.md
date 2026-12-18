@@ -144,6 +144,16 @@ its date. Each entry is `## YYYY-MM-DD — what happened`, appended at the end;
 — write a new entry. A typo is the one edit allowed, and only with
 `kb amend <file> <N>` afterwards, which `check` otherwise reports.
 
+**Notes that came from another kb** carry `origin:` in their front matter. When
+what you write today contradicts one of them, the rules by kind hold as for any
+note: a newer `state` simply is the snapshot now; a `decision` that reverses an
+imported one gets `supersedes:`; a `reference` or `recipe` holds one current
+answer — edit it, and if the replaced fact is worth keeping, append it as a
+journal entry with its date. `kb check` reports a pair of different origin
+that may describe the same thing until one `supersedes:` the other or names it
+in `distinct:`. Carrying notes over is its own procedure:
+`references/import.md`.
+
 ## Rules for everything below
 
 - **Run only the commands a step names.** Nothing extra, however informative it

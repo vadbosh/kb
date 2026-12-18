@@ -16,6 +16,7 @@ front matter, so it cannot drift from the files it describes.
 |---|---|
 | to load the notes, orient, see what changed — "kbrestore", "прочитай kb", start of a session | `references/restore.md` |
 | to write down what was learned — "kbsave", "запиши в kb", end of a task | `references/save.md` |
+| to carry notes from another kb into this one — "перенеси знания из …", "слей базы", "import the notes from …", `/kb import` | `references/import.md` |
 | **one named command** — `/kb check`, `/kb status`, `/kb brief`, `/kb list`, `/kb verify`, `/kb outline`, `/kb sync`, `/kb streams`, `/kb route`, `/kb local`, `/kb share` | neither; see below |
 | a `⚠` line about the entry point, from any command that printed one | `references/entry-point.md`, in addition |
 
@@ -75,6 +76,9 @@ kb sync                                       rebuild the index table, seal
                                               new `history` entries
 kb amend <file> <N>                           re-seal one `history` entry —
                                               on the human's word only
+kb import <source> --plan                     plan file + summary; writes no note
+kb import --apply <plan file>                 carry out that plan — on the
+                                              human's "apply" only
 kb add <slug> --kind <kind> --title "<...>"   new note + front matter + reindex
 kb brief                                      overview + current snapshot, verbatim;
                                               bounded on a large kb (it names the
