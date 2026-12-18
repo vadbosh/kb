@@ -2121,14 +2121,16 @@ def cmd_sync(args) -> int:
               f"outside the markers and the filled sections of the entry point "
               f"are yours and stay as they were")
     notes = load_notes(root)
-    if seal_notes(notes):
-        notes = load_notes(root)
-    new = replace_block(text, render_block(notes, git_mark(text)))
-    if new is None:
+    # Refuse before anything is written: sealing first meant a `sync` that
+    # then died on a missing block had already changed the journals (F802).
+    if replace_block(text, "") is None:
         die(f"no managed block in {overview}\n"
             f"  add these two lines where the index table belongs, then re-run:\n"
             f"    {MARK_BEGIN} -->\n    {MARK_END}\n"
             f"  or run `kb adopt` to retrofit an existing directory")
+    if seal_notes(notes):
+        notes = load_notes(root)
+    new = replace_block(text, render_block(notes, git_mark(text)))
     if new == text:
         print(f"index already current ({len(notes)} files)")
     else:

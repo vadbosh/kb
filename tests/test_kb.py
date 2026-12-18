@@ -3239,6 +3239,19 @@ class History(Base):
         res = self.kb("amend", "00-overview.md", "1", expect=1)
         self.assertIn("not a `history` note", res.stderr)
 
+    def test_a_refused_sync_writes_nothing(self):
+        # `sync` sealed the journal before it noticed the overview had no
+        # managed block, so the command that refused had already written (F802).
+        root, path = self.ready([("2026-01-01", "first", "one")])
+        ov = root / "00-overview.md"
+        text = ov.read_text(encoding="utf-8")
+        start = text.index("<!-- kb:begin")
+        end = text.index("<!-- kb:end -->") + len("<!-- kb:end -->")
+        ov.write_text(text[:start] + text[end:], encoding="utf-8")
+        before = path.read_bytes()
+        self.kb("sync", expect=1)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_an_entry_quoting_the_placeholder_is_still_sealed(self):
         # A snapshot copied in verbatim may quote the marker; that is not a
         # template entry, and sealing must not stop at it (F801).
