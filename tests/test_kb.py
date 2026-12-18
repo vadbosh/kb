@@ -3705,7 +3705,16 @@ class Import(Base):
         self.note(src, "01-a.md")
         self.target()
         self.apply(self.plan(src)[1])
-        self.plan(src, expect=1)
+        # The spec: a refusal for that note, not for the whole plan -- a note
+        # added to the source later can still be carried (review M8).
+        self.note(src, "02-new.md")
+        res, path = self.plan(src)
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("01-a.md  skip", text)
+        self.assertIn("02-new.md  import", text)
+        self.assertIn("already in the target: 1", res.stdout)
+        self.fate(path, "01-a.md", "import")
+        self.assertIn("already imported", self.apply(path, expect=1).stderr)
 
     def test_after_apply_check_is_clean(self):
         src = self.source()
@@ -3824,6 +3833,169 @@ class Import(Base):
         self.apply(self.plan(src)[1])
         mtime = (tgt / "02-a.md").stat().st_mtime
         self.assertEqual(date.fromtimestamp(mtime).isoformat(), "2026-01-05")
+
+    # final review of iterations 2-4 -----------------------------------------
+
+    def test_a_choice_that_imports_a_note_brings_its_conflicts(self):
+        # C1: `import` on a link conflict brings a note whose own path was
+        # never asked about, and the path went into the target.
+        src = self.source()
+        self.note(src, "01-a.md", body="see `02-b.md`")
+        self.note(src, "02-b.md", body=f"runs `{self.src_proj}/x.py`")
+        self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "02-b.md", "skip")
+        self.apply(path, expect=1)
+        text = path.read_text(encoding="utf-8")
+        num = int(re.search(r"\[conflict (\d+)\] link", text).group(1))
+        self.answer(path, **{f"c{num}": "import"})
+        res = self.apply(path, expect=1)
+        self.assertIn("path in 02-b.md", res.stderr)
+
+    def test_a_choice_that_skips_a_note_brings_its_conflicts(self):
+        # C1: `skip` on the linking note left a third note linking to it.
+        src = self.source()
+        self.note(src, "01-a.md", body="see `02-b.md`")
+        self.note(src, "02-b.md")
+        self.note(src, "03-c.md", body="see `01-a.md`")
+        self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "02-b.md", "skip")
+        self.apply(path, expect=1)
+        self.answer(path, c1="skip")
+        res = self.apply(path, expect=1)
+        self.assertIn("link in 03-c.md", res.stderr)
+
+    def test_note_names_inside_paths_and_longer_names_are_left_alone(self):
+        # I2: `keep` promised "as text", and the rewrite made up a path.
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.note(src, "02-b.md", body="`/srv/other/kb/01-a.md`, `01-a.md.bak`, `01-a.md`")
+        tgt = self.target()
+        self.apply(self.plan(src)[1])
+        text = (tgt / "03-b.md").read_text(encoding="utf-8")
+        self.assertIn("/srv/other/kb/01-a.md", text)
+        self.assertIn("01-a.md.bak", text)
+        self.assertIn("`02-a.md`", text)
+
+    def test_an_imported_history_note_keeps_its_seals(self):
+        # I3: a journal went through the link rewrite and broke its seals.
+        src = self.source()
+        self.note(src, "01-b.md")
+        self.note(src, "02-log.md", kind="history", title="what happened",
+                  body="## 2026-01-01 — first\n\nsee `01-b.md`")
+        self.kb("sync", cwd=self.src_proj, expect=0)
+        tgt = self.target()
+        self.apply(self.plan(src)[1])
+        self.assertIn("see `01-b.md`", (tgt / "03-log.md").read_text(encoding="utf-8"))
+        self.kb("check", expect=0)
+
+    def test_a_note_missing_from_the_plan_is_refused(self):
+        # I4: a deleted line meant a note silently not imported.
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.note(src, "02-b.md")
+        self.target()
+        path = self.plan(src)[1]
+        text = path.read_text(encoding="utf-8").replace("02-b.md  import\n", "")
+        path.write_text(text, encoding="utf-8")
+        self.assertIn("02-b.md", self.apply(path, expect=1).stderr)
+
+    def test_a_fate_line_may_carry_a_comment(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        text = path.read_text(encoding="utf-8").replace(
+            "01-a.md  import", "01-a.md  import  # the pipeline")
+        path.write_text(text, encoding="utf-8")
+        self.apply(path)
+        self.assertTrue((tgt / "02-a.md").is_file())
+
+    def test_apply_with_into_is_refused(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.target()
+        path = self.plan(src)[1]
+        self.imp("--apply", str(path), "--into", str(self.tmp), expect=1)
+
+    def test_apply_refuses_a_target_without_an_index_block(self):
+        # M6: the notes were written, then `sync` died on the missing block.
+        src = self.source()
+        self.note(src, "01-a.md")
+        tgt = self.target()
+        ov = tgt / "00-overview.md"
+        text = ov.read_text(encoding="utf-8")
+        start, end = text.index("<!-- kb:begin"), text.index("<!-- kb:end -->") + 15
+        ov.write_text(text[:start] + text[end:], encoding="utf-8")
+        path = self.plan(src)[1]
+        before = self.snapshot(tgt)
+        self.apply(path, expect=1)
+        self.assertEqual(self.snapshot(tgt), before)
+
+    def test_an_answered_plan_is_not_overwritten(self):
+        src = self.source()
+        self.note(src, "01-a.md", body=f"`{self.src_proj}/x.py`")
+        self.target()
+        path = self.plan(src)[1]
+        self.answer(path, c1="keep")
+        self.plan(src, expect=1)
+        self.assertIn("choice: keep", path.read_text(encoding="utf-8"))
+
+    def test_links_to_a_displaced_note_follow_it(self):
+        # M9: the replaced target note was deleted and links to it dangled.
+        src = self.source()
+        self.note(src, "01-logs.md", sources="app/log.py")
+        tgt = self.target()
+        self.note(tgt, "02-logging.md", sources="app/log.py", body="old")
+        self.note(tgt, "03-d.md", body="see `02-logging.md`")
+        self.kb("sync", expect=0)
+        path = self.plan(src)[1]
+        self.answer(path, c1="source")
+        self.apply(path)
+        self.assertIn("`04-logs.md`", (tgt / "03-d.md").read_text(encoding="utf-8"))
+        journal = next(p for p in tgt.glob("*.md")
+                       if "kind: history" in p.read_text(encoding="utf-8"))
+        self.assertIn(f"origin: {self.proj}/02-logging.md, ",
+                      journal.read_text(encoding="utf-8"))
+
+    def test_unlink_replaces_a_markdown_link_with_its_text(self):
+        src = self.source()
+        self.note(src, "01-a.md", body="see [the b note](02-b.md) and `02-b.md`")
+        self.note(src, "02-b.md", title="the b note")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "02-b.md", "skip")
+        self.apply(path, expect=1)
+        self.answer(path, c1="unlink")
+        self.apply(path)
+        text = (tgt / "02-a.md").read_text(encoding="utf-8")
+        self.assertNotIn("](", text)
+        self.assertNotIn("02-b.md", text)
+
+    def test_the_handover_names_target_files_only(self):
+        # M11: "(from 01-gw-plan.md)" named a file that is not in the target.
+        src = self.source()
+        self.note(src, "01-gw-plan.md", kind="plan", body="1. switch it off")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.answer(path, c1="carry")
+        self.apply(path)
+        handover = next(p for p in tgt.glob("*handover*"))
+        self.assertNotIn("01-gw-plan.md", handover.read_text(encoding="utf-8"))
+
+    def test_relocate_leaves_a_longer_path_alone(self):
+        # M14: relocating /p/a also rewrote /p/a/b, which had its own conflict.
+        src = self.source()
+        self.note(src, "01-a.md",
+                  body=f"one `{self.src_proj}/web`\n\ntwo `{self.src_proj}/web/app`")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.answer(path, c1="relocate /srv/new/web", c2="cut")
+        self.apply(path)
+        text = (tgt / "02-a.md").read_text(encoding="utf-8")
+        self.assertIn("one `/srv/new/web`", text)
+        self.assertNotIn("two", text)
 
     # iteration 4: an overlap stays a finding until it is resolved ----------
 

@@ -35,8 +35,8 @@ an executed plan, imported into `/srv/gamma/kb`:
 And what you do not get:
 
 - **No link back.** After the import, `/srv/alpha` appears in the target only in
-  `origin:` lines and inside verbatim journal entries. No check and no command
-  reads the old place.
+  `origin:` lines, inside verbatim journal entries and where you answered a
+  `path` conflict with `keep`. No check and no command reads the old place.
 - **No `state` from the source.** A copied snapshot would compete with the
   target's own for "current". The snapshots become journal entries; the
   target's current snapshot stays current.
@@ -150,10 +150,13 @@ Nothing is written in each of these cases.
 | Message begins with | Why | What to do |
 |---|---|---|
 | `import refused … a credential in the source` (exit 4) | a note in the source looks like it holds a key or a password | remove it from the source and rotate it; then plan again |
-| `already imported into …` (exit 1) | the target already holds a note with the same `origin:` | importing twice would make two copies of one fact; remove the old copies first if a fresh copy is meant |
+| `… holds answers already` | `--plan` would overwrite a plan you have answered | apply it, or delete the file to start over |
+| `already imported into …` | you set a note to `import` that the target already holds (same `origin:`); `--plan` sets such notes to `skip` and counts them in the summary | leave it at `skip`; remove the old copy from the target first if a fresh copy is meant |
 | `… changed since the plan was made` | a note in the source or the target changed after `--plan` | run `--plan` again |
 | `this plan is for …` | the plan was made for another kb | run it from that kb's directory |
-| `N new conflict(s), added to the end of …` | an edited fate created a conflict | answer it in the file, apply again |
+| `the plan's notes differ from the source` | a fate line was deleted, or names a note the source does not have | every note needs a line |
+| `… has no managed index block` | the target's overview lost its index markers | `kb adopt` or add the markers, then plan again |
+| `N new conflict(s), added to the end of …` | an edited fate, or an answer that brings a note in or takes one out, created a conflict | answer it in the file, apply again |
 | `unanswered or unknown choices` | a `choice: ?` is left, or a word that is not one of the options | answer it |
 
 ---

@@ -18,6 +18,37 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
+## 5.6.0
+
+- **`kb import`: merge one knowledge base into another, without a tie to the
+  old one.** Two steps:
+  - `kb import <source> --plan [--into <kb>]` reads both kbs and writes the
+    whole plan to a file in the temp directory: one line per note with its
+    fate (`import`, `history`, `skip`), then the conflicts to answer. The
+    screen gets a summary of about fifteen lines. Nothing in either kb changes.
+  - `kb import --apply <plan file>` carries out exactly that file. It refuses,
+    writing nothing, if either kb changed since, if a choice is unanswered, or
+    if an answer brings in a note whose own conflicts were not asked yet —
+    those are added to the plan file.
+- **What the target gets.** Imported notes take the next free numbers, their
+  links are rewritten, and `origin: <source project>/<file>, <date>` is added.
+  Snapshots and executed plans become verbatim entries of one new `history`
+  note, so they never compete with the target's current snapshot. Open work
+  you carry over goes into a handover `plan`. The source is only read.
+- **Conflicts**: `link` (a link to a note left behind), `overlap` (an imported
+  reference may say what a target note says), `path` (an absolute path into the
+  source project), `open` (open work of the source). Each has its options in the
+  plan file, answered by number or name.
+- **`kb check` reports an overlap of different origin** until one note
+  `supersedes:` the other or names it in `distinct:`. A kb that imported
+  nothing is not checked.
+- **`kb sync` refuses before it writes anything** when the overview has no
+  index block. It used to seal `history` entries first (F802).
+- Docs: [merging one kb into another](docs/merge.en.md) and its Russian
+  version; a note in both READMEs. Skill: `references/import.md` — the
+  assistant asks each conflict in a choice dialog and applies only on your
+  "apply".
+
 ## 5.5.1
 
 - **A placeholder named in text is no longer an empty section.** `kb check`
