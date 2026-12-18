@@ -99,9 +99,10 @@ this stream's `kb/` is not this stream's record, wherever it sits.
 Genuinely nothing durable — no findings, no decisions, no traps — after step 2:
 say `Nothing durable for kb.` and create nothing.
 
-## The six kinds
+## The seven kinds
 
-Does a newer file **replace** this one, or is it **edited in place**?
+Does a newer file **replace** this one, is it **edited in place**, or is it
+**only appended to**?
 
 | kind | holds | ages by |
 |---|---|---|
@@ -111,6 +112,7 @@ Does a newer file **replace** this one, or is it **edited in place**?
 | `decision` | a choice and **why**; alternatives rejected | never — `--supersedes` only |
 | `reference` | how something works; durable | edited in place |
 | `recipe` | traps and ready-to-run checks | edited in place |
+| `history` | dated entries: what happened, in order | only appended to; each entry sealed |
 
 `state` needs a date in its filename; `kb add state --kind state` adds today's.
 Which one is current is **computed**, and earlier ones are marked rather than
@@ -132,6 +134,15 @@ there and `check` reads a later mention of it as history, not a broken link.
 That field is what marks both index rows: `decision ⤺ 01` on the replacing note,
 `⤺ (reversed by 03)` on the replaced one. Leave it out and the two read as
 equals, which is how someone acts on a reversed decision.
+
+**`history`, not `reference`, when the text describes the past rather than how
+things are now**: a fact that has been replaced, a snapshot or an executed plan
+carried over from another kb, an event worth keeping in order. A `reference`
+holds one current answer and is edited; a journal keeps every old answer with
+its date. Each entry is `## YYYY-MM-DD — what happened`, appended at the end;
+`kb sync` seals it with a hash. Never edit an old entry to bring it up to date
+— write a new entry. A typo is the one edit allowed, and only with
+`kb amend <file> <N>` afterwards, which `check` otherwise reports.
 
 ## Rules for everything below
 

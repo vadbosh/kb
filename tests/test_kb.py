@@ -2999,5 +2999,355 @@ class NotesDir(Base):
         self.assertNotIn("/kb/", exclude.replace("/.kb/", ""))
 
 
+# ── history: a journal that is only appended to ─────────────────────────────
+
+class History(Base):
+    """`history` is the seventh kind: dated entries, appended, never rewritten.
+    `sync` seals each new entry at the end with a hash of its text; `check`
+    reports an entry whose text no longer matches its seal
+    (kb/30-import-and-history.md)."""
+
+    SEAL = "<!-- kb:entry sha="
+
+    def journal(self, root, entries, name="01-log.md", head="", newline="\n"):
+        """A history note written by hand: `entries` is (date, what, body)."""
+        lines = ["---", "title: what happened, in order", "kind: history",
+                 f"updated: {date.today().isoformat()}", "---", "",
+                 "# what happened, in order", ""]
+        if head:
+            lines += [head, ""]
+        for day, what, body in entries:
+            lines += [f"## {day} — {what}", "", body, ""]
+        path = root / name
+        path.write_bytes(newline.join(lines).encode("utf-8"))
+        return path
+
+    def ready(self, entries, **kw):
+        root = self.make_kb()
+        self.fill_overview(root)
+        path = self.journal(root, entries, **kw)
+        return root, path
+
+    def seals(self, path):
+        return [line for line in path.read_text(encoding="utf-8").splitlines()
+                if line.startswith(self.SEAL)]
+
+    def test_add_history_writes_the_entry_shape(self):
+        root = self.make_kb()
+        self.kb("add", "log", "--kind", "history", "--title",
+                "what happened, in order", expect=0)
+        text = (root / "01-log.md").read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^## \d{4}-\d{2}-\d{2} — ")
+
+    def test_sync_seals_new_entries_at_the_end(self):
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-02", "second", "two")])
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 2)
+        self.kb("check", expect=0)
+
+    def test_an_entry_appended_by_hand_is_a_finding_until_sync(self):
+        # Unsealed, a new entry could still be changed without anyone seeing;
+        # the same finding as a stale index, with the same answer.
+        root, path = self.ready([("2026-01-01", "first", "one")])
+        self.kb("sync", expect=0)
+        with path.open("a", encoding="utf-8") as f:
+            f.write("\n## 2026-01-02 — second\n\ntwo\n")
+        res = self.kb("check", expect=3)
+        self.assertIn("kb sync", res.stdout)
+        self.kb("sync", expect=0)
+        self.kb("check", expect=0)
+
+    def test_editing_a_sealed_entry_is_a_finding(self):
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-02", "second", "two")])
+        self.kb("sync", expect=0)
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("\none\n", "\none, quietly changed\n"),
+                        encoding="utf-8")
+        res = self.kb("check", expect=3)
+        self.assertIn("2026-01-01", res.stdout)
+        self.assertIn("01-log.md", res.stdout)
+
+    def test_unsealed_entry_before_sealed_ones_is_a_finding(self):
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-02", "second", "two")])
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 2)
+        text = path.read_text(encoding="utf-8")
+        first_seal = self.seals(path)[0]
+        path.write_text(text.replace(first_seal + "\n", "", 1), encoding="utf-8")
+        # `sync` seals only at the end: an entry in the middle without a seal
+        # was put there by hand, and sealing it would bless the insertion.
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 1)
+        res = self.kb("check", expect=3)
+        self.assertIn("2026-01-01", res.stdout)
+
+    def test_history_dates_must_not_decrease(self):
+        root, path = self.ready([("2026-01-02", "later", "one"),
+                                 ("2026-01-01", "earlier", "two")])
+        self.kb("sync", expect=0)
+        res = self.kb("check", expect=3)
+        self.assertIn("2026-01-01", res.stdout)
+
+    def test_history_same_date_twice_is_fine(self):
+        # "Do not decrease" is not "increase": two things happen on one day.
+        root, path = self.ready([("2026-01-01", "morning", "one"),
+                                 ("2026-01-01", "evening", "two")])
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 2)
+        self.kb("check", expect=0)
+
+    def test_history_hash_ignores_line_endings(self):
+        # A journal sealed on Windows and opened on Linux, or the other way
+        # round, is the same journal: a seal that moved with the line endings
+        # would report every entry edited.
+        root, path = self.ready([("2026-01-01", "first", "one  "),
+                                 ("2026-01-02", "second", "two")],
+                                newline="\r\n")
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 2)
+        lf = path.read_bytes().replace(b"\r\n", b"\n")
+        path.write_bytes(lf.replace(b"\n", b"\r\n"))
+        self.kb("check", expect=0)
+        path.write_bytes(lf)
+        self.kb("check", expect=0)
+
+    def test_amend_reseals_one_entry(self):
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-02", "second", "two")])
+        self.kb("sync", expect=0)
+        before = self.seals(path)
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("\none\n", "\none, typo fixed\n"),
+                        encoding="utf-8")
+        self.kb("check", expect=3)
+        res = self.kb("amend", "01-log.md", "1", expect=0)
+        self.assertIn("2026-01-01", res.stdout)
+        after = self.seals(path)
+        self.assertNotEqual(after[0], before[0])
+        # The second entry's own hash stays; only its link to the first moves.
+        sha = lambda seal: seal.split("sha=")[1].split()[0]
+        self.assertEqual(sha(after[1]), sha(before[1]))
+        self.assertIn("prev=" + sha(after[0]), after[1])
+        self.kb("check", expect=0)
+
+    def test_deleting_a_sealed_entry_is_a_finding(self):
+        # Losing an entry is the loss the journal exists to prevent: each seal
+        # names the entry before it, so a gap shows (review of 5.5.0, I3).
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-02", "second", "two"),
+                                 ("2026-01-03", "third", "three")])
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 3)
+        text = path.read_text(encoding="utf-8")
+        start = text.index("## 2026-01-02")
+        end = text.index("## 2026-01-03")
+        path.write_text(text[:start] + text[end:], encoding="utf-8")
+        res = self.kb("check", expect=3)
+        self.assertIn("2026-01-03", res.stdout)
+
+    def test_an_unclosed_code_block_is_a_finding_and_is_never_sealed(self):
+        # An open fence hides every heading and seal after it. Sealing then
+        # wrote a new seal inside the fence on every run (review of 5.5.0, I1).
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-02", "second", "two")])
+        self.kb("sync", expect=0)
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("\none\n", "\none\n```\n", 1),
+                        encoding="utf-8")
+        res = self.kb("check", expect=3)
+        self.assertIn("never closed", res.stdout)
+        self.assertNotIn("run `kb sync`", res.stdout)
+        once = path.read_text(encoding="utf-8")
+        self.kb("sync", expect=0)
+        self.assertEqual(path.read_text(encoding="utf-8"), once)
+
+    def test_a_fence_with_an_info_string_does_not_close_a_block(self):
+        body = "```\n```python\n## 2025-01-01 — quoted\n```"
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-03", "second", body)])
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 2)
+        self.kb("check", expect=0)
+
+    def test_a_shorter_fence_does_not_close_a_longer_one(self):
+        body = "````\n```\n## 2025-01-01 — quoted\n```\n````"
+        root, path = self.ready([("2026-01-01", "first", body)])
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 1)
+        self.kb("check", expect=0)
+
+    def test_a_heading_with_a_hyphen_is_a_finding_and_blocks_amend(self):
+        # The em dash is not on a keyboard. With a hyphen the new entry became
+        # the tail of the previous one, and `amend` sealed it there (I2).
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-02", "second", "two")])
+        self.kb("sync", expect=0)
+        with path.open("a", encoding="utf-8") as f:
+            f.write("\n## 2026-01-03 - third\n\nthree\n")
+        res = self.kb("check", expect=3)
+        self.assertIn("2026-01-03 - third", res.stdout)
+        self.assertIn(" — ", res.stdout)
+        self.kb("amend", "01-log.md", "2", expect=1)
+
+    def test_a_template_entry_holds_back_sealing(self):
+        # `add` writes an entry with a placeholder. An entry appended after it
+        # must not be sealed past it, and the advice must not be `amend` (I4).
+        root = self.make_kb()
+        self.fill_overview(root)
+        self.kb("add", "log", "--kind", "history", "--title",
+                "what happened, in order", expect=0)
+        path = root / "01-log.md"
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"\n## {date.today().isoformat()} — real entry\n\nbody\n")
+        self.kb("sync", expect=0)
+        self.assertEqual(self.seals(path), [])
+        res = self.kb("check", expect=3)
+        self.assertIn("template", res.stdout)
+        self.assertNotIn("kb amend", res.stdout)
+
+    def test_a_journal_that_is_not_utf8_is_not_rewritten(self):
+        # Notes are read with replacement characters; writing that back would
+        # destroy the bytes the journal exists to keep (review of 5.5.0).
+        root, path = self.ready([("2026-01-01", "first", "one")])
+        raw = path.read_bytes().replace(b"one", b"caf\xe9")
+        path.write_bytes(raw)
+        self.kb("sync", expect=0)
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertIn("UTF-8", self.kb("check", expect=3).stdout)
+
+    def test_an_impossible_date_is_a_finding(self):
+        root, path = self.ready([("2026-13-45", "never", "one")])
+        self.kb("sync", expect=0)
+        self.assertIn("2026-13-45", self.kb("check", expect=3).stdout)
+
+    def test_amend_on_the_overview_says_it_is_not_a_journal(self):
+        self.make_kb()
+        res = self.kb("amend", "00-overview.md", "1", expect=1)
+        self.assertIn("not a `history` note", res.stderr)
+
+    def test_a_fence_opened_before_the_first_entry_is_a_finding(self):
+        # One stray fence above the entries hid all of them: no entry was
+        # left to check, and an edit to any of them came out `clean` (C1).
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-02", "second", "two")])
+        self.kb("sync", expect=0)
+        text = path.read_text(encoding="utf-8")
+        text = text.replace("# what happened, in order\n",
+                            "# what happened, in order\n\n```\n", 1)
+        path.write_text(text.replace("\ntwo\n", "\ntwo, edited\n"),
+                        encoding="utf-8")
+        self.assertIn("never closed", self.kb("check", expect=3).stdout)
+
+    def test_a_trailing_non_breaking_space_keeps_the_seal_readable(self):
+        # The seal was written after the space, where it was not found again:
+        # every `sync` added one, and `amend` never cleared the finding (I1).
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-02", "second", "two\u00a0")])
+        self.kb("sync", expect=0)
+        once = path.read_text(encoding="utf-8")
+        self.kb("sync", expect=0)
+        self.assertEqual(path.read_text(encoding="utf-8"), once)
+        self.assertEqual(len(self.seals(path)), 2)
+        self.kb("check", expect=0)
+
+    def test_only_a_newline_ends_a_line(self):
+        # A form feed is not a line break in a note, so it cannot start an
+        # entry; splitting on it made a freshly synced file fail `check` (I1).
+        root, path = self.ready([("2026-01-01", "first",
+                                  "one\x0c## 2026-01-02 — ff")])
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 1)
+        self.kb("check", expect=0)
+
+    def test_amend_accepts_a_deliberate_removal(self):
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-02", "second", "two"),
+                                 ("2026-01-03", "third", "three")])
+        self.kb("sync", expect=0)
+        text = path.read_text(encoding="utf-8")
+        start = text.index("## 2026-01-02")
+        end = text.index("## 2026-01-03")
+        path.write_text(text[:start] + text[end:], encoding="utf-8")
+        self.assertIn("kb amend 01-log.md 2", self.kb("check", expect=3).stdout)
+        self.kb("amend", "01-log.md", "2", expect=0)
+        self.kb("check", expect=0)
+
+    def test_a_heading_with_a_colon_is_a_finding_too(self):
+        root, path = self.ready([("2026-01-01", "first", "one")])
+        self.kb("sync", expect=0)
+        with path.open("a", encoding="utf-8") as f:
+            f.write("\n## 2026-01-03: third\n\nthree\n")
+        self.assertIn("2026-01-03: third", self.kb("check", expect=3).stdout)
+        self.kb("amend", "01-log.md", "1", expect=1)
+
+    def test_a_template_left_in_the_middle_is_not_sent_to_amend(self):
+        root = self.make_kb()
+        self.fill_overview(root)
+        self.kb("add", "log", "--kind", "history", "--title",
+                "what happened, in order", expect=0)
+        path = root / "01-log.md"
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"\n## {date.today().isoformat()} — real entry\n\nbody\n")
+        self.kb("amend", "01-log.md", "2", expect=0)
+        res = self.kb("check", expect=3)
+        self.assertIn("template", res.stdout)
+        self.assertNotIn("kb amend 01-log.md 1", res.stdout)
+
+    def test_a_lookalike_before_any_entry_is_named_as_such(self):
+        root, path = self.ready([], head="## 2026-01-01 - the first one")
+        self.kb("sync", expect=0)
+        res = self.kb("check", expect=3)
+        self.assertIn("2026-01-01 - the first one", res.stdout)
+        self.assertNotIn("entry above", res.stdout)
+
+    def test_verify_is_silent_about_history(self):
+        # The past does not go stale: neither by age, nor by a source that
+        # changed later, nor by a path that has since gone away.
+        root = self.make_kb()
+        self.fill_overview(root)
+        (self.proj / "src.txt").write_text("x\n", encoding="utf-8")
+        path = self.journal(root, [("2020-01-01", "moved the logs",
+                                    "They lived in `/srv/gone/away.txt`.")])
+        text = path.read_text(encoding="utf-8").replace(
+            "kind: history",
+            "kind: history\nsources: src.txt", 1).replace(
+            f"updated: {date.today().isoformat()}", "updated: 2020-01-01", 1)
+        path.write_text(text, encoding="utf-8")
+        old = time.time() - 400 * 86400
+        os.utime(path, (old, old))
+        self.kb("sync", expect=0)
+        os.utime(path, (old, old))
+        res = self.kb("verify", expect=0)
+        self.assertNotIn("01-log.md", res.stdout)
+
+    def test_brief_lists_history_with_its_last_entry_date(self):
+        root, path = self.ready([("2026-01-01", "first", "one"),
+                                 ("2026-01-03", "third", "three")])
+        self.kb("sync", expect=0)
+        out = self.kb("brief", expect=0).stdout
+        line = next(l for l in out.splitlines() if "01-log.md" in l)
+        self.assertIn("2026-01-03", line)
+
+    def test_entry_body_may_hold_its_own_level_two_headings(self):
+        # A snapshot copied verbatim brings its own `## Open`, and a code block
+        # may quote an entry heading; neither starts a new entry.
+        body = ("## Open\n\n- one thing\n\n```\n## 2026-01-01 — quoted\n```")
+        root, path = self.ready([("2026-02-01", "a snapshot, verbatim", body)])
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 1)
+        self.kb("check", expect=0)
+
+    def test_history_is_exempt_from_size_and_link_checks(self):
+        # A journal grows by design, and an old entry naming a note that has
+        # since been renumbered is history, not a broken link.
+        body = "\n".join(f"line {i}" for i in range(1300)) + "\nsee 07-gone.md"
+        root, path = self.ready([("2026-01-01", "a long day", body)])
+        self.kb("sync", expect=0)
+        self.kb("check", expect=0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1)

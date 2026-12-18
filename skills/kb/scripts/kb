@@ -38,6 +38,7 @@ Exit codes:
     4 — a credential is in a note (`kb check` only) — reported, never edited
 """
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -153,6 +154,7 @@ FRAME = {
             "recipe": ["<trap: symptom, cause, command>"],
             "state": ["Done", "Open", "How to check the state"],
             "plan": ["Order", "Dependencies", "Done when"],
+            "history": ["{date} — <what happened>"],
         },
         "fill": "<!-- kb:fill — fill this in or delete the section -->",
         "index_heading": "## Index",
@@ -217,13 +219,17 @@ A change is not done until the matching note is updated.
 def S(key: str) -> str:
     return FRAME[key]
 
-# Six kinds, not more. The distinction that earns its keep: does a newer file
+# Seven kinds, not more. The distinction that earns its keep: does a newer file
 # REPLACE this one (state, plan) or is it edited in place (reference, recipe)?
 # `decision` is separate because it is immutable — superseded, never rewritten.
 # `charter` is the one thing no snapshot carries: a `state` says where the work
 # stands and a `plan` says what is next, so "why this exists and what we are
 # deliberately NOT building" had nowhere to live and was re-argued from scratch.
 # One per kb, enforced in `add` — a second charter means two directions.
+# `history` is the third way of ageing, not a kind of reference: it is only
+# appended to. Snapshots and executed plans carried over from another kb land
+# there verbatim, and an old entry changed in silence is exactly the loss it
+# exists to prevent -- hence the seal on each entry (kb/30-import-and-history.md).
 KINDS = {
     "charter": "why this stream exists, its boundaries, and what is deliberately not done",
     "state": "snapshot on a date; a later one supersedes it",
@@ -231,6 +237,7 @@ KINDS = {
     "decision": "a choice and why it was made",
     "reference": "how something works; durable description",
     "recipe": "traps and ready-to-run verification commands",
+    "history": "dated entries, appended, never rewritten",
 }
 
 NAME_RE = re.compile(r"^(\d{2,})-(.+)\.md$")
@@ -1268,11 +1275,231 @@ def cmd_add(args) -> int:
         # never the location. Headings make the omission visible: an empty
         # section shows, an unwritten thought does not.
         for head in S("shape").get(args.kind, []):
+            head = head.replace("{date}", date.today().isoformat())
             fm += [f"## {head}", "", S("fill"), ""]
     path.write_text("\n".join(fm), encoding="utf-8")
     print(f"created {path}")
     if not args.no_sync:
         return cmd_sync(args)
+    return 0
+
+
+# ── history: dated entries, appended, never rewritten ──────────────────────
+#
+# An entry starts ONLY at `## YYYY-MM-DD — ` outside a code block and runs to
+# the next such line. A snapshot copied in verbatim brings its own `## Done`
+# and `## Open`, and a code block may quote an entry heading: both are body.
+# Each entry ends with a seal: the hash of its text, and the hash of the entry
+# it was sealed after, so an entry removed from the middle shows as a gap. Git
+# is not needed for it: a third of the streams here are not repositories.
+ENTRY_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2}) — ")
+# What gets typed when the em dash is not on the keyboard -- a hyphen, a colon,
+# nothing. Checked only after ENTRY_RE fails. Unreported, such a line is body
+# text of the entry above it, and `amend` would seal it there.
+LOOKALIKE_RE = re.compile(r"^##\s*\d{4}-\d{2}-\d{2}")
+SEAL_RE = re.compile(
+    r"^<!-- kb:entry sha=([0-9a-f]{16}) prev=([0-9a-f]{16}|none) -->[ \t]*$")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+NO_PREV = "none"
+
+
+@dataclass
+class HistoryEntry:
+    date: str
+    heading: str        # the heading line, without its newline
+    body: str           # everything after the heading, the seal line excluded
+    sha: str | None     # from the seal; None = not sealed yet
+    start: int          # offsets into the text, newlines normalised to \n
+    end: int
+    prev: str | None = None     # from the seal: the entry it was sealed after
+    lookalikes: list[str] = field(default_factory=list)
+    unclosed: bool = False      # opens a code block that never closes
+
+
+def _scan_history(text: str):
+    """Headings, seals and lookalike headings outside code blocks, and where an
+    unclosed block starts. A fence closes only on the same character, at least
+    as long, with nothing after it -- ````python` inside a block is content.
+    Lines end at `\\n` only: `splitlines` also breaks on a form feed, U+0085
+    and U+2028, which made a heading out of text that is not one."""
+    heads, seals, looks = [], [], []
+    fence, fence_at = None, None
+    pos = 0
+    rows = text.split("\n")
+    for k, bare in enumerate(rows):
+        line = bare + ("\n" if k < len(rows) - 1 else "")
+        m = FENCE_RE.match(bare)
+        if fence is not None:
+            if (m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)
+                    and not m.group(2).strip()):
+                fence = None
+        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence, fence_at = m.group(1), pos
+        elif (h := ENTRY_RE.match(bare)):
+            heads.append((pos, pos + len(line), h.group(1), bare))
+        elif (s := SEAL_RE.match(bare)):
+            seals.append((pos, pos + len(line), s.group(1), s.group(2)))
+        elif LOOKALIKE_RE.match(bare):
+            looks.append((pos, bare))
+        pos += len(line)
+    return heads, seals, looks, (fence_at if fence is not None else None)
+
+
+def history_entries(text: str) -> list[HistoryEntry]:
+    text = text.replace("\r\n", "\n")
+    heads, seals, looks, open_at = _scan_history(text)
+    out = []
+    for i, (start, body_at, day, line) in enumerate(heads):
+        end = heads[i + 1][0] if i + 1 < len(heads) else len(text)
+        mine = [s for s in seals if start <= s[0] < end]
+        if mine:
+            s0, s1, sha, prev = mine[-1]
+            body = text[body_at:s0] + text[s1:end]
+        else:
+            sha, prev, body = None, None, text[body_at:end]
+        out.append(HistoryEntry(
+            day, line, body, sha, start, end, prev,
+            [b for p, b in looks if start <= p < end],
+            open_at is not None and start <= open_at < end))
+    return out
+
+
+def entry_sha(heading: str, body: str) -> str:
+    """Line endings and trailing blanks do not count: a journal sealed on
+    Windows and read on Linux is the same journal."""
+    text = (heading + "\n" + body).replace("\r\n", "\n")
+    canon = "\n".join(line.rstrip() for line in text.split("\n")).strip("\n")
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
+
+
+def sealed_before(entries: list[HistoryEntry], i: int) -> str:
+    """What entry i's seal should name as its predecessor: the nearest sealed
+    entry above it. An unsealed one in between has its own finding."""
+    return next((e.sha for e in reversed(entries[:i]) if e.sha), NO_PREV)
+
+
+def _sealed(e: HistoryEntry, sha: str, prev: str) -> str:
+    """The entry's text with one seal under it, and the blank lines after it
+    kept, so the next heading stays where it was."""
+    seg = e.heading + "\n" + e.body
+    core = seg.rstrip()
+    # Only the newlines of the tail: a non-breaking space after the seal hid
+    # it from SEAL_RE, and every `sync` wrote another one.
+    tail = "\n" * max(1, seg[len(core):].count("\n"))
+    return f"{core}\n\n<!-- kb:entry sha={sha} prev={prev} -->{tail}"
+
+
+def _blocked(e: HistoryEntry) -> bool:
+    """An entry that cannot be sealed yet: a placeholder still in it (filling
+    it in would read as an edit), a code block left open, or a line that was
+    meant to start the next entry."""
+    return "<!-- kb:fill" in e.body or e.unclosed or bool(e.lookalikes)
+
+
+def seal_history(text: str) -> str:
+    """Seal the entries after the last sealed one, in order, stopping at the
+    first that cannot be sealed. An unsealed entry BEFORE a sealed one was put
+    in the middle by hand; sealing it would bless that, so `check` names it."""
+    text = text.replace("\r\n", "\n")
+    entries = history_entries(text)
+    last = max((i for i, e in enumerate(entries) if e.sha), default=-1)
+    prev = entries[last].sha if last >= 0 else NO_PREV
+    todo = []
+    for e in entries[last + 1:]:
+        if _blocked(e):
+            break
+        sha = entry_sha(e.heading, e.body)
+        todo.append((e, sha, prev))
+        prev = sha
+    for e, sha, p in reversed(todo):
+        text = text[:e.start] + _sealed(e, sha, p) + text[e.end:]
+    return text
+
+
+def utf8_clean(path: Path) -> bool:
+    """Notes are read with replacement characters. Writing one back would put
+    U+FFFD where the original bytes were, so kb rewrites only clean files."""
+    try:
+        path.read_bytes().decode("utf-8")
+        return True
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def write_keeping_endings(path: Path, text: str) -> None:
+    """A file kb rewrites keeps the line endings it had."""
+    crlf = b"\r\n" in path.read_bytes()
+    path.write_text(text, encoding="utf-8", newline="\r\n" if crlf else "\n")
+
+
+def seal_notes(notes: list[Note]) -> int:
+    """`sync` seals what was appended since the last run. Returns how many
+    notes it rewrote."""
+    changed = 0
+    for n in notes:
+        if n.kind != "history":
+            continue
+        if not utf8_clean(n.path):
+            print(f"not sealed: {n.name} is not valid UTF-8 — fix the encoding "
+                  "first; rewriting it would replace the bytes it cannot read")
+            continue
+        new = seal_history(n.text)
+        if new != n.text.replace("\r\n", "\n"):
+            added = new.count("<!-- kb:entry sha=") - n.text.count("<!-- kb:entry sha=")
+            write_keeping_endings(n.path, new)
+            print(f"sealed {added} new entr{'y' if added == 1 else 'ies'} "
+                  f"in {n.name}")
+            changed += 1
+    return changed
+
+
+def cmd_amend(args) -> int:
+    """The one way to change an entry that is already sealed: by name and on
+    purpose. By number, not by date -- two entries may share a date. The next
+    sealed entry names this one as its predecessor, so its link moves too."""
+    root = find_root(args.dir)
+    refuse_outside(root)
+    name = Path(args.file).name
+    note = next((n for n in load_notes(root) if n.name == name), None)
+    if note is None and not (root / name).is_file():
+        die(f"no note {name} in {root}")
+    if note is None or note.kind != "history":
+        die(f"{name} is not a `history` note — only a journal has sealed entries")
+    if not utf8_clean(note.path):
+        die(f"{name} is not valid UTF-8 — fix the encoding first; rewriting it "
+            "would replace the bytes it cannot read")
+    entries = history_entries(note.text)
+    if not 1 <= args.entry <= len(entries):
+        die(f"{name} has {len(entries)} entr{'y' if len(entries) == 1 else 'ies'};"
+            f" there is no entry {args.entry}")
+    i = args.entry - 1
+    e = entries[i]
+    if e.lookalikes:
+        die(f"entry {args.entry} holds `{e.lookalikes[0]}`, which looks like the "
+            "start of another entry — write it as `## YYYY-MM-DD — …` first; "
+            "amend would seal it into this one")
+    if e.unclosed:
+        die(f"entry {args.entry} opens a code block that is never closed — close "
+            "it first")
+    if "<!-- kb:fill" in e.body:
+        die(f"entry {args.entry} is still the template — fill it in or delete it")
+    new = entry_sha(e.heading, e.body)
+    # The link is re-made too: amending the entry below a gap is how a
+    # deliberate removal or reorder is accepted.
+    above = sealed_before(entries, i)
+    if e.sha == new and e.prev == above:
+        print(f"{name} entry {args.entry} ({e.date}): seal {new} already matches")
+        return 0
+    before = e.sha or above
+    edits = [(e, new, above)]
+    nxt = next((x for x in entries[i + 1:] if x.sha), None)
+    if nxt is not None and nxt.prev == before:
+        edits.append((nxt, nxt.sha, new))
+    text = note.text.replace("\r\n", "\n")
+    for x, sha, prev in reversed(edits):
+        text = text[:x.start] + _sealed(x, sha, prev) + text[x.end:]
+    write_keeping_endings(note.path, text)
+    print(f"{name} entry {args.entry} ({e.date}): seal {e.sha or 'none'} → {new}")
     return 0
 
 
@@ -1309,6 +1536,8 @@ def cmd_sync(args) -> int:
               f"outside the markers and the filled sections of the entry point "
               f"are yours and stay as they were")
     notes = load_notes(root)
+    if seal_notes(notes):
+        notes = load_notes(root)
     new = replace_block(text, render_block(notes, git_mark(text)))
     if new is None:
         die(f"no managed block in {overview}\n"
@@ -1409,6 +1638,9 @@ def check_links(c: CheckCtx) -> list[str]:
     out = [f"overview links a missing file: {ref}"
            for ref in sorted(linked_files(c.overview) - known - retired)]
     for n in c.notes:
+        # An old entry naming a note since renumbered is history, not a link.
+        if n.kind == "history":
+            continue
         out += [f"{n.name} links a missing file: {ref}"
                 for ref in sorted(linked_files(n.text) - known - retired)
                 if ref != n.name]
@@ -1471,6 +1703,80 @@ def check_charter(c: CheckCtx) -> list[str]:
     return []
 
 
+def check_history(c: CheckCtx) -> list[str]:
+    """An entry is appended and never rewritten. The seal is what makes a
+    silent edit visible; dates only go forward, though two may be equal."""
+    out = []
+    for n in c.notes:
+        if n.kind != "history":
+            continue
+        if not utf8_clean(n.path):
+            out.append(f"{n.name}: not valid UTF-8 — kb will not seal or amend "
+                       "it; fix the encoding first")
+            continue
+        heads, _, looks, open_at = _scan_history(n.text.replace("\r\n", "\n"))
+        first = heads[0][0] if heads else None
+        out += [f"{n.name}: `{line}` looks like an entry heading but is not "
+                "one — an entry starts with `## YYYY-MM-DD — ` (an em dash); "
+                + ("until then this line is part of the entry above it"
+                   if first is not None and pos > first else
+                   "until then it is not an entry")
+                for pos, line in looks]
+        # A fence above the first entry hides every entry below it: with no
+        # entry left to check, an edit anywhere came out clean.
+        if open_at is not None and (first is None or open_at < first):
+            out.append(f"{n.name}: a code block opened above the first entry "
+                       "is never closed — every entry below it is hidden from "
+                       "this check; close it")
+        entries = history_entries(n.text)
+        last = max((i for i, e in enumerate(entries) if e.sha), default=-1)
+        template = next((i for i, e in enumerate(entries)
+                         if not e.sha and "<!-- kb:fill" in e.body), None)
+        prev_date, prev_sha = None, NO_PREV
+        for i, e in enumerate(entries):
+            no = i + 1
+            where = f"{n.name}: entry {no} ({e.date})"
+            try:
+                date.fromisoformat(e.date)
+            except ValueError:
+                out.append(f"{where} is not a real date")
+            if e.unclosed:
+                out.append(f"{where} opens a code block that is never closed — "
+                           "close it; until then nothing after it is an entry "
+                           "and nothing is sealed")
+            elif e.sha:
+                if e.sha != entry_sha(e.heading, e.body):
+                    out.append(f"{where} no longer matches its seal — entries "
+                               "are appended, never rewritten. " + (
+                                   "Fix the heading named above first"
+                                   if e.lookalikes else
+                                   f"A deliberate fix: `kb amend {n.name} {no}`"))
+                if e.prev != prev_sha:
+                    out.append(f"{where} was sealed after a different entry "
+                               "than the one now above it — an entry was "
+                               "removed, replaced or moved. If that was "
+                               f"deliberate: `kb amend {n.name} {no}`")
+                prev_sha = e.sha
+            elif i < last and "<!-- kb:fill" in e.body:
+                out.append(f"{where} is still the template and entries after "
+                           "it are sealed — fill it in or delete it")
+            elif i < last:
+                out.append(f"{where} has no seal and entries after it do — new "
+                           "entries go at the end. Move it there, or "
+                           f"`kb amend {n.name} {no}` if it belongs here")
+            elif template is not None and i > template:
+                out.append(f"{where} waits behind the template entry "
+                           f"{template + 1} — fill that one in or delete it, "
+                           "then `kb sync`")
+            elif "<!-- kb:fill" not in e.body and not e.lookalikes:
+                out.append(f"{where} is not sealed yet — run `kb sync`")
+            if prev_date and e.date < prev_date:
+                out.append(f"{where} is dated before entry {no - 1} "
+                           f"({prev_date}) — a journal does not go back in time")
+            prev_date = e.date
+    return out
+
+
 def check_state_exists(c: CheckCtx) -> list[str]:
     if len(c.notes) >= 3 and not any(n.kind == "state" for n in c.notes):
         return [f"{len(c.notes)} notes and no `state` — nothing answers 'what is "
@@ -1506,6 +1812,9 @@ def check_strays(c: CheckCtx) -> list[str]:
 def check_size(c: CheckCtx) -> list[str]:
     out = []
     for n in sorted(c.notes, key=lambda n: -n.lines):
+        # A journal grows by design; splitting it would split the record.
+        if n.kind == "history":
+            continue
         if n.lines > HARD_LINES:
             out.append(f"{n.name}: {n.lines} lines (~{n.ktokens}k tokens) — one "
                        "Read is expensive. Split ONLY if the sections answer "
@@ -1597,6 +1906,7 @@ CHECKS: list[tuple[str, "object"]] = [
     ("unanswered", check_unanswered),
     ("entry-point", check_entry_point),
     ("charter", check_charter),
+    ("history", check_history),
     ("git-decision", check_git_decision),
     ("state-exists", check_state_exists),
     ("whitespace", check_whitespace),
@@ -2045,8 +2355,9 @@ def stale_sources(project: Path, notes: list[Note]
         # A `state` is true for its own date: a later change to what it
         # describes is the next snapshot's to record, not a defect in this
         # one. Checked, 59 snapshots of a 315-note kb took 49 000 characters
-        # of every `brief` (2026-11-30).
-        if n.kind == "state":
+        # of every `brief` (2026-11-30). A `history` entry is the past on
+        # purpose and does not go stale either.
+        if n.kind in ("state", "history"):
             continue
         listed = note_sources(n)
         if not listed:
@@ -2149,7 +2460,9 @@ def _verify_findings(root: Path, notes: list[Note]) -> VerifyResult:
     dead: dict[str, set[str]] = {}
     # The notes are already in memory; only the two files that are not notes are
     # opened here.
-    sources = [(n.name, n.text) for n in notes]
+    # A journal records paths as they were: one that has gone since is the
+    # past, and imported entries name a kb that may itself be deleted.
+    sources = [(n.name, n.text) for n in notes if n.kind != "history"]
     for path in [root / OVERVIEW] + route_files(project):
         if path.is_file():
             sources.append(
@@ -3437,6 +3750,10 @@ def cmd_brief(args) -> int:
     rest = [n for n in notes if n.name not in shown]
     def row(n: Note) -> str:
         mark = " ⚠" if n.lines > HARD_LINES else ""
+        # A journal is read for what happened last; the date says whether
+        # it is worth opening.
+        if n.kind == "history" and (entries := history_entries(n.text)):
+            mark = f" (last entry {entries[-1].date})" + mark
         return f"  {n.name:<34} {n.kind:<10} {n.title}{mark}"
 
     # Plans first, and named as such. A snapshot answers where things stand;
@@ -3719,6 +4036,12 @@ def main() -> int:
 
     p = with_dir(sub.add_parser("check", help="report drift, exit 3 if any"))
     p.set_defaults(fn=cmd_check)
+
+    p = with_dir(sub.add_parser(
+        "amend", help="re-seal one `history` entry after a deliberate edit"))
+    p.add_argument("file", help="the history note, e.g. 07-history.md")
+    p.add_argument("entry", type=int, help="entry number, 1 = the first in the note")
+    p.set_defaults(fn=cmd_amend)
 
     p = with_dir(sub.add_parser("brief", help="the notes verbatim: overview + current snapshot, no summarising"))
     p.set_defaults(fn=cmd_brief)

@@ -18,6 +18,28 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
+## 5.5.0
+
+- **A seventh kind, `history`: a journal that is only appended to.** An entry
+  starts with `## YYYY-MM-DD — what happened` and runs to the next such line.
+  Other `##` headings and code blocks inside it are part of the entry, so a
+  snapshot can be copied in as it is. `kb add <slug> --kind history` writes
+  the first entry heading with today's date.
+- **`kb sync` seals each new entry** with `<!-- kb:entry sha=… prev=… -->`: a
+  hash of its text and the hash of the entry above it. Line endings and
+  trailing spaces do not change the hash. `sync` keeps the file's line endings
+  and does not rewrite a note that is not valid UTF-8.
+- **`kb check` reports a journal that changed in silence** (exit 3): an entry
+  that no longer matches its hash, an entry removed from the middle, an
+  unsealed entry before sealed ones, a new entry not sealed yet, a heading
+  typed with a hyphen or a colon instead of ` — `, a code block that is never
+  closed, and dates that go back or do not exist. Two entries may share a date.
+  Removing the last entry is not detected.
+- **`kb amend <file> <N>`** re-seals entry N after a deliberate fix, or accepts
+  a deliberate removal above it. It prints the date and both hashes.
+- `history` is exempt from the size and link checks. `kb verify` does not
+  report it, and `kb brief` shows the date of its last entry.
+
 ## 5.4.2
 
 - **`kb streams` no longer reads text nobody typed.** A loaded skill arrives in

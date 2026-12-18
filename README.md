@@ -100,6 +100,7 @@ doubting both. kb makes you say which it is, in the `kind` field.
 | `decision` | a choice and *why*; rejected alternatives | **never expires** — a historical fact |
 | `reference` | how something works | edited in place |
 | `recipe` | traps and ready-to-run checks | edited in place |
+| `history` | dated entries: what happened, in order | **only appended to** — each entry is sealed |
 
 What the tool then gets for free:
 
@@ -109,6 +110,9 @@ What the tool then gets for free:
 - **A `decision` is never rewritten.** Reversing one means writing a new decision
   that supersedes it, so the reasoning behind the old choice stays readable —
   usually the thing you actually needed six months later.
+- **A `history` entry cannot change unnoticed.** `kb sync` writes a hash under
+  each new entry, and `kb check` reports an entry that no longer matches it or
+  one removed from the middle. A deliberate fix is re-hashed by `kb amend`.
 
 ### 3. Two independent checks watch for staleness
 
@@ -345,7 +349,8 @@ CLI also works on its own if you prefer driving it by hand.
 | `kb brief` | the overview without its table, the current snapshot in full, one line per note; bounded on a large kb — the same bytes every run |
 | `kb check` | mechanical drift; exit 3 = go fix it |
 | `kb verify` | suspicions: vanished paths, notes past their re-check age, work that outran the notes, notes older than their `sources:` |
-| `kb sync` | rebuild the index table from front matter |
+| `kb sync` | rebuild the index table from front matter; seal new `history` entries |
+| `kb amend <file> <N>` | re-seal entry N of a `history` note after a deliberate fix |
 | `kb add <slug> --kind <k> --title "…"` | next numbered note + front matter + rebuild |
 | `kb outline [file]` | section map with weights — where the seams for a split are |
 | `kb list [--scan DIR] [--prune]` | every kb known on this machine |

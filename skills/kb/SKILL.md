@@ -1,7 +1,7 @@
 ---
 name: kb
 description: Read and write a project's kb/ work-notes — a Markdown knowledge base whose index is generated rather than maintained by hand. Handles phrases "kbsave", "kbrestore", "/kb", "запиши в kb", "запиши в заметки", "прочитай kb", "прочитай заметки", "восстанови контекст из kb", "save to kb", "read kb", "что в заметках", "задокументируй это", "оформи в kb". Use at the start of work to load the notes and see what changed, and at the end to persist findings, decisions, traps or a dated snapshot instead of leaving them in the conversation.
-version: "5.4.2"
+version: "5.5.0"
 ---
 
 # kb
@@ -43,7 +43,10 @@ answer:
   finding is an invitation to run `kb outline` and judge, not an order to split.
   One finding is not yours to act on: `is tracked by git and nobody recorded
   that it should be`. Ask the human which of its two ways out they want; never
-  run `kb share` to make the exit code 0.
+  run `kb share` to make the exit code 0. The same holds for a `history` entry
+  that `no longer matches its seal`: ask whether the edit was deliberate, and
+  run `kb amend` only on a yes — otherwise restore the old text. An entry that
+  is `not sealed yet` is the stale-index case: `kb sync`.
 
 With no directory named, run it for the current project; `kb list` covers every
 known one.
@@ -68,7 +71,10 @@ Requires Python 3.10+ and nothing else.
 kb status                                     where the kb is, what is in it
 kb check                                      drift (exit 3), credentials (exit 4)
 kb verify                                     advisory: dead paths, stale notes
-kb sync                                       rebuild the index table
+kb sync                                       rebuild the index table, seal
+                                              new `history` entries
+kb amend <file> <N>                           re-seal one `history` entry —
+                                              on the human's word only
 kb add <slug> --kind <kind> --title "<...>"   new note + front matter + reindex
 kb brief                                      overview + current snapshot, verbatim;
                                               bounded on a large kb (it names the

@@ -22,7 +22,8 @@ kb brief
 That is the read. It prints the verdict of `check` and `verify`, the overview
 without its generated table, the `charter` and the current `state` in full, the
 plans as their own group, and every other note as one line saying what it
-answers. Earlier snapshots are only counted. Deterministic — the same files give
+answers — a `history` line also carries the date of its last entry. Earlier
+snapshots are only counted. Deterministic — the same files give
 the same bytes.
 
 Its size is bounded so it stays one read. Past 15 lines `verify`'s detail is cut,

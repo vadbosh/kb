@@ -425,7 +425,8 @@ decision to track them was not recorded`, `git: excluded` or
 | `kb brief` | the overview without its table, the current snapshot in full and why it is the current one, one line per note; bounded on a large kb |
 | `kb check` | mechanical drift and credentials |
 | `kb verify` | advisory: vanished paths, notes nobody has revisited, work that outran the notes, notes older than their `sources:` |
-| `kb sync` | rebuild the index table from front matter |
+| `kb sync` | rebuild the index table from front matter; seal the `history` entries added since the last run |
+| `kb amend <file> <N>` | re-seal entry N of a `history` note after a deliberate fix; prints its date, the old seal and the new one |
 | `kb outline [file]` | section map with weights; no argument means every file over 400 lines |
 | `kb list [--scan DIR] [--prune]` | every kb known on this machine |
 | `kb streams [--sessions N]` | where this session stands, then which directories it touched — read from the transcript |

@@ -210,7 +210,7 @@ The skill handles all of it:
 Nothing worth keeping → it says `Nothing durable for kb.` and creates no empty
 files.
 
-### The six kinds
+### The seven kinds
 
 | kind | holds | superseded |
 |---|---|---|
@@ -220,8 +220,33 @@ files.
 | `decision` | a choice and **why** | no — only `--supersedes` |
 | `reference` | how something works | no — edited in place |
 | `recipe` | traps and verification commands | no — edited in place |
+| `history` | dated entries, `## YYYY-MM-DD — what happened` | no — only appended to |
 
 A `state` gets today's date into its filename automatically.
+
+A `history` note is a journal. An entry starts with `## YYYY-MM-DD — what
+happened` and runs to the next such line; any other `##` inside it, such as
+the `## Open` of a copied snapshot, belongs to the entry. Add new entries at
+the end and run `kb sync`. It writes `<!-- kb:entry sha=… prev=… -->` under
+each new entry: a hash of its text and the hash of the entry above it. From
+then on `kb check` exits 3 when:
+
+- an entry no longer matches its hash;
+- an entry was removed, replaced or moved: the entry below it names a
+  different one in `prev=`. Removing the last entry is not detected — nothing
+  comes after it;
+- an entry without a hash comes before entries that have one;
+- a new entry at the end has no hash yet — `kb sync` adds it;
+- a heading looks like an entry but is not one, such as `## 2026-01-03 - x`
+  with a hyphen. Until it is fixed, that line is part of the entry above;
+- a code block in an entry is never closed;
+- a date goes back, or is not a real date. Two entries may share a date.
+
+`kb sync` does not add a hash to an entry with one of these problems. It also
+skips an entry that still holds the template text from `kb add`. To fix an old
+entry, edit it and run `kb amend <file> <N>`. The same command, run on the
+entry below a gap, accepts a deliberate removal. `kb verify` never reports a
+`history` note: the past does not go stale.
 
 ---
 
@@ -384,7 +409,8 @@ exclude rule does nothing for a tracked file.
 | `kb brief` | the overview without its table, the current snapshot in full, one line per note; bounded on a large kb — same bytes every run |
 | `kb check` | mechanical drift; exit 3 if any |
 | `kb verify` | suspicions: vanished paths, notes gone stale, work that outran the notes, notes older than their `sources:`; exit 3 |
-| `kb sync` | rebuild the index table from front matter |
+| `kb sync` | rebuild the index table from front matter; seal new `history` entries |
+| `kb amend <file> <N>` | re-seal entry N of a `history` note after a deliberate fix |
 | `kb add <slug> --kind <k> --title "..."` | new file + front matter + rebuild |
 | `kb list [--scan DIR] [--prune]` | every known kb: where it lives, what is inside |
 | `kb streams [--sessions N]` | where this session stands, then which directories it touched — read from the transcript |
