@@ -1316,25 +1316,53 @@ class HistoryEntry:
     unclosed: bool = False      # opens a code block that never closes
 
 
+def _fence_after(fence: str | None, bare: str) -> tuple[str | None, bool]:
+    """The code-block state after one line, and whether that line is code.
+    A fence closes only on the same character, at least as long, with nothing
+    after it -- ````python` inside a block is content."""
+    m = FENCE_RE.match(bare)
+    if fence is not None:
+        if (m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)
+                and not m.group(2).strip()):
+            return None, True
+        return fence, True
+    if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+        return m.group(1), True
+    return None, False
+
+
+FILL_RE = re.compile(r"^[ \t]*<!-- kb:fill\b")
+
+
+def has_placeholder(text: str) -> bool:
+    """A slot kb wrote and nobody answered: a line that starts with the marker,
+    outside a code block. The marker named in prose or quoted in an example is
+    a mention -- a note about kb itself has them, and a snapshot copied into a
+    journal may too."""
+    fence = None
+    for bare in text.replace("\r\n", "\n").split("\n"):
+        fence, code = _fence_after(fence, bare)
+        if not code and FILL_RE.match(bare):
+            return True
+    return False
+
+
 def _scan_history(text: str):
     """Headings, seals and lookalike headings outside code blocks, and where an
-    unclosed block starts. A fence closes only on the same character, at least
-    as long, with nothing after it -- ````python` inside a block is content.
-    Lines end at `\\n` only: `splitlines` also breaks on a form feed, U+0085
-    and U+2028, which made a heading out of text that is not one."""
+    unclosed block starts. Lines end at `\\n` only: `splitlines` also breaks
+    on a form feed, U+0085 and U+2028, which made a heading out of text that
+    is not one."""
     heads, seals, looks = [], [], []
     fence, fence_at = None, None
     pos = 0
     rows = text.split("\n")
     for k, bare in enumerate(rows):
         line = bare + ("\n" if k < len(rows) - 1 else "")
-        m = FENCE_RE.match(bare)
-        if fence is not None:
-            if (m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)
-                    and not m.group(2).strip()):
-                fence = None
-        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-            fence, fence_at = m.group(1), pos
+        was = fence
+        fence, code = _fence_after(fence, bare)
+        if code:
+            if was is None and fence is not None:
+                fence_at = pos
         elif (h := ENTRY_RE.match(bare)):
             heads.append((pos, pos + len(line), h.group(1), bare))
         elif (s := SEAL_RE.match(bare)):
@@ -1393,7 +1421,7 @@ def _blocked(e: HistoryEntry) -> bool:
     """An entry that cannot be sealed yet: a placeholder still in it (filling
     it in would read as an edit), a code block left open, or a line that was
     meant to start the next entry."""
-    return "<!-- kb:fill" in e.body or e.unclosed or bool(e.lookalikes)
+    return has_placeholder(e.body) or e.unclosed or bool(e.lookalikes)
 
 
 def seal_history(text: str) -> str:
@@ -1481,7 +1509,7 @@ def cmd_amend(args) -> int:
     if e.unclosed:
         die(f"entry {args.entry} opens a code block that is never closed — close "
             "it first")
-    if "<!-- kb:fill" in e.body:
+    if has_placeholder(e.body):
         die(f"entry {args.entry} is still the template — fill it in or delete it")
     new = entry_sha(e.heading, e.body)
     # The link is re-made too: amending the entry below a gap is how a
@@ -1673,7 +1701,7 @@ def check_unanswered(c: CheckCtx) -> list[str]:
     Reported here rather than asked for in prose — prose was asked four times."""
     out = [f"{n.name}: a section is still empty — fill it or delete it, "
            "an unanswered heading is worse than none"
-           for n in c.notes if "<!-- kb:fill" in n.text]
+           for n in c.notes if has_placeholder(n.text)]
     if any(ph in c.overview for ph in ("<!-- одним абзацем", "<!-- one paragraph")):
         out.append(f"{OVERVIEW}: still has its placeholder — say in a line or two "
                    "what this work stream is and what does NOT go in it")
@@ -1731,7 +1759,7 @@ def check_history(c: CheckCtx) -> list[str]:
         entries = history_entries(n.text)
         last = max((i for i, e in enumerate(entries) if e.sha), default=-1)
         template = next((i for i, e in enumerate(entries)
-                         if not e.sha and "<!-- kb:fill" in e.body), None)
+                         if not e.sha and has_placeholder(e.body)), None)
         prev_date, prev_sha = None, NO_PREV
         for i, e in enumerate(entries):
             no = i + 1
@@ -1757,7 +1785,7 @@ def check_history(c: CheckCtx) -> list[str]:
                                "removed, replaced or moved. If that was "
                                f"deliberate: `kb amend {n.name} {no}`")
                 prev_sha = e.sha
-            elif i < last and "<!-- kb:fill" in e.body:
+            elif i < last and has_placeholder(e.body):
                 out.append(f"{where} is still the template and entries after "
                            "it are sealed — fill it in or delete it")
             elif i < last:
@@ -1768,7 +1796,7 @@ def check_history(c: CheckCtx) -> list[str]:
                 out.append(f"{where} waits behind the template entry "
                            f"{template + 1} — fill that one in or delete it, "
                            "then `kb sync`")
-            elif "<!-- kb:fill" not in e.body and not e.lookalikes:
+            elif not has_placeholder(e.body) and not e.lookalikes:
                 out.append(f"{where} is not sealed yet — run `kb sync`")
             if prev_date and e.date < prev_date:
                 out.append(f"{where} is dated before entry {no - 1} "
@@ -2833,7 +2861,7 @@ def route_findings(root: Path, *, on_write: bool = False,
     # and prints nothing, so a first save filled them from memory and repeated
     # the two mistakes the page exists to prevent. Measured twice, on the same
     # stream, by a human who had followed the procedure correctly.
-    if "<!-- kb:fill" in text:
+    if has_placeholder(text):
         out.append(f"{target.name} has sections nobody has answered yet — fill "
                    "them from this session, do not hand them back")
     total, parts = route_weight(project)

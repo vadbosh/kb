@@ -603,6 +603,16 @@ class Check(Base):
         res = self.kb("check", expect=3)
         self.assertIn("still empty", res.stdout)
 
+    def test_a_quoted_placeholder_is_not_an_unanswered_section(self):
+        # A note about kb itself names the marker in prose and in examples;
+        # only a line that IS the marker is a slot nobody answered (F801).
+        root = self.clean_kb()
+        self.write_note(root, "01-a.md", body=(
+            "The slot looks like `<!-- kb:fill — … -->`.\n\n"
+            "```\n<!-- kb:fill — fill this in or delete the section -->\n```"))
+        self.kb("sync", expect=0)
+        self.kb("check", expect=0)
+
     def test_overview_placeholder_reported(self):
         root = self.make_kb()
         self.write_note(root, "01-a.md")
@@ -3227,6 +3237,15 @@ class History(Base):
         self.make_kb()
         res = self.kb("amend", "00-overview.md", "1", expect=1)
         self.assertIn("not a `history` note", res.stderr)
+
+    def test_an_entry_quoting_the_placeholder_is_still_sealed(self):
+        # A snapshot copied in verbatim may quote the marker; that is not a
+        # template entry, and sealing must not stop at it (F801).
+        body = "```\n<!-- kb:fill — fill this in or delete the section -->\n```"
+        root, path = self.ready([("2026-01-01", "a snapshot, verbatim", body)])
+        self.kb("sync", expect=0)
+        self.assertEqual(len(self.seals(path)), 1)
+        self.kb("check", expect=0)
 
     def test_a_fence_opened_before_the_first_entry_is_a_finding(self):
         # One stray fence above the entries hid all of them: no entry was

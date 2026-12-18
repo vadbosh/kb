@@ -18,6 +18,16 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
+## 5.5.1
+
+- **A placeholder named in text is no longer an empty section.** `kb check`
+  reported `a section is still empty` for any note that held the characters
+  `<!-- kb:fill`, including a note about kb that quoted them in backticks or
+  in a code block. The same match stopped `kb sync` from sealing a `history`
+  entry that quoted the marker. Now only a line that starts with the marker,
+  outside a code block, counts — in notes, in `history` entries and in the
+  entry point.
+
 ## 5.5.0
 
 - **A seventh kind, `history`: a journal that is only appended to.** An entry
