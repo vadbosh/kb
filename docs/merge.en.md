@@ -134,7 +134,7 @@ kb check
 
 | Kind | When | Choices |
 |---|---|---|
-| `link` | an imported note links a note you set to `skip` | `import` that note too · `unlink` — the link becomes its title · `skip` the note that links |
+| `link` | an imported note links a note you set to `skip` | `import` that note too; a snapshot or a plan goes to the journal · `unlink` — the link becomes its title · `skip` the note that links |
 | `overlap` | an imported `reference`/`recipe` shares `sources:`, cited paths, or three or more title words longer than three letters with a target note | `distinct` — both stay · `target` — the target note is right, the imported one goes to the journal · `source` — the imported one is right, it gets `supersedes:`, the target note's text goes to the journal · `manual` — import both, merge by hand |
 | `path` | an imported note names an absolute path inside the source project | `relocate <new path>` · `keep` as text · `cut` the line |
 | `open` | an item under "Open" of the source's current snapshot, or a plan with no "Done" line | `carry` into the handover `plan` · `done` · `drop` |
@@ -142,6 +142,9 @@ kb check
 A conflict the file does not hold yet — you set a note that others link to
 `skip` — is found again at `--apply`. It is added to the end of the plan file
 and the apply stops; answer it and run `--apply` again.
+
+The line of the note comes first: if you set a note to `skip` or `history`
+there, answers about that note are not used.
 
 ---
 
@@ -163,7 +166,7 @@ Nothing is written in each of these cases.
 | `… has no managed index block` | the target's overview lost its index markers | `kb adopt` or add the markers, then plan again |
 | `N new conflict(s), added to the end of …` | an edited fate, or an answer that brings a note in or takes one out, created a conflict | answer it in the file, apply again |
 | `unanswered or unknown choices` | a `choice: ?` is left, or a word that is not one of the options | answer it |
-| `answers that contradict each other` | one answer leaves a note out, another brings it back | change one of the listed answers |
+| `answers that contradict each other` | for example, one answer leaves a note out and another brings it back | change one answer in each listed pair |
 
 ---
 
@@ -178,8 +181,8 @@ Nothing is written in each of these cases.
 - `links updated in: …` names the target notes whose links now point to an
   imported note. A target note that is not valid UTF-8 is not rewritten; a
   warning names it.
-- The plan file you applied stays in the temp directory with the extension
-  `.applied`, so the answers can be looked up later.
+- The plan file you applied stays in the temp directory, with the time in its
+  name and the extension `.applied`, so the answers can be looked up later.
 - A second import into the same target — another old kb — is compared with
   everything the target holds, the first import included.
 

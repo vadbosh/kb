@@ -4175,7 +4175,9 @@ class Import(Base):
         self.answer(path, c1="keep")
         self.apply(path)
         self.assertFalse(path.exists())
-        self.assertIn("choice: keep", self.text(path.with_suffix(".applied")))
+        kept = list(path.parent.glob(path.stem + "-*.applied"))
+        self.assertEqual(len(kept), 1)
+        self.assertIn("choice: keep", self.text(kept[0]))
         self.note(src, "02-new.md")
         self.assertIn("02-new.md  import", self.text(self.plan(src)[1]))
 
@@ -4217,6 +4219,89 @@ class Import(Base):
         self.assertIn("see `02-a.md`, `03-history-from-alpha.md`",
                       self.text(tgt / "04-c.md"))
         self.kb("check", expect=0)
+
+    def chain(self, answers):
+        """01-x links 02-r, 03-y links both, 02-r is skipped. `answers` maps
+        (linking, linked) to a choice; conflicts are answered as they appear."""
+        src = self.source()
+        self.note(src, "01-x.md", body="see `02-r.md`")
+        self.note(src, "02-r.md")
+        self.note(src, "03-y.md", body="see `02-r.md` and `01-x.md`")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "02-r.md", "skip")
+        for _ in range(4):
+            res = self.apply(path, expect=None)
+            if "new conflict" not in res.stderr:
+                break
+            for num, note, ref in re.findall(
+                    r"\[conflict (\d+)\] link in (\S+): «links (\S+),",
+                    self.text(path)):
+                self.answer(path, **{f"c{num}": answers[note[3], ref[3]]})
+        return res, tgt
+
+    def test_a_note_left_out_and_asked_back_is_refused(self):
+        # x is left out for its link to r; y asks for both r and x.
+        res, tgt = self.chain({("x", "r"): "skip", ("y", "r"): "import",
+                               ("y", "x"): "import"})
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("contradict", res.stderr)
+        self.assertEqual(len(list(tgt.glob("*.md"))), 2)
+
+    def test_opposite_answers_about_one_note_are_refused_in_any_order(self):
+        src = self.source()
+        self.note(src, "01-x.md", body="see `02-p.md`, `03-q.md`")
+        self.note(src, "02-p.md")
+        self.note(src, "03-q.md")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "02-p.md", "skip")
+        self.fate(path, "03-q.md", "skip")
+        self.apply(path, expect=1)
+        before = self.snapshot(tgt)
+        for first, second in (("import", "skip"), ("skip", "import")):
+            self.answer(path, c1=first, c2=second)
+            self.assertIn("contradict", self.apply(path, expect=1).stderr)
+            self.assertEqual(self.snapshot(tgt), before)
+
+    def test_target_and_source_about_one_note_are_refused(self):
+        src = self.source()
+        self.note(src, "01-x.md", sources="app/log.py")
+        tgt = self.target()
+        self.note(tgt, "02-l.md", sources="app/log.py")
+        self.note(tgt, "03-m.md", sources="app/log.py")
+        self.kb("sync", expect=0)
+        path = self.plan(src)[1]
+        self.answer(path, c1="target", c2="source")
+        self.assertIn("contradict", self.apply(path, expect=1).stderr)
+        self.assertTrue((tgt / "03-m.md").is_file())
+
+    def test_a_snapshot_asked_back_by_a_link_goes_to_the_journal(self):
+        # Imported as a `state` it became the target's current snapshot.
+        src = self.source()
+        self.note(src, "01-x.md", body="see `02-now-2026-08-01.md`")
+        self.note(src, "02-now-2026-08-01.md", kind="state", title="then")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "02-now-2026-08-01.md", "skip")
+        self.apply(path, expect=1)
+        self.answer(path, c1="import")
+        self.apply(path)
+        self.assertIn("current snapshot: 01-now-2026-02-01.md",
+                      self.kb("brief", expect=0).stdout)
+        self.assertIn("see `03-history-from-alpha.md`", self.text(tgt / "02-x.md"))
+        self.assertIn("## 2026-08-01 — then",
+                      self.text(tgt / "03-history-from-alpha.md"))
+
+    def test_the_overview_is_named_only_when_its_text_changed(self):
+        src = self.source()
+        self.note(src, "01-logs.md", sources="app/log.py")
+        tgt = self.target()
+        self.note(tgt, "02-logging.md", sources="app/log.py")
+        self.kb("sync", expect=0)
+        path = self.plan(src)[1]
+        self.answer(path, c1="source")
+        self.assertNotIn("links updated", self.apply(path).stdout)
 
     # iteration 4: an overlap stays a finding until it is resolved ----------
 

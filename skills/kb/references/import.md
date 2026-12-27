@@ -57,7 +57,7 @@ choice: ?
 
 | kind | what it means | how to decide |
 |---|---|---|
-| `link` | an imported note links one that is not imported | `import` it too, or `unlink` (the link becomes its title), or `skip` the linking note |
+| `link` | an imported note links one that is not imported | `import` it too (a `state` or `plan` goes to the journal), or `unlink` (the link becomes its title), or `skip` the linking note |
 | `overlap` | an imported `reference`/`recipe` may describe what a target note does | `distinct` if they differ; `target` or `source` for the one that is right; `manual` to merge by hand — `check` holds the pair until then |
 | `path` | an absolute path into the source project | `relocate` when the same thing lives in the target; `keep` as history; `cut` when the line is about the old place only |
 | `open` | an item of the source's open work, or an unfinished plan | `carry` into the handover `plan`; `done` if already done; `drop` |

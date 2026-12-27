@@ -1573,7 +1573,7 @@ REF_PREFIX = r"(?<![\w./-])((?:\./)?(?:\.?kb/)?)"
 REF_END = r"(?![\w-]|\.\w)"
 NOTE_NAME_RE = re.compile(
     REF_PREFIX + r"(\d{2,}-[A-Za-z0-9._-]+\.md)" + REF_END)
-ABS_PATH_RE = re.compile(r"(?<![\w.~-])/[^\s`'\"()<>\[\]{},;|«»“”„’]+")
+ABS_PATH_RE = re.compile(r"(?<![\w.~-])/[^\s`'\"()<>\[\]{},;|«»“”„’—]+")
 PATH_TAIL_RE = re.compile(r"(?:\*\*|[.:!?…])+$")
 
 
@@ -1792,6 +1792,12 @@ def already_imported(src_notes: list[Note], tgt_notes: list[Note],
             if f"{project}/{n.name}" in where}
 
 
+def default_fate(kind: str) -> str:
+    """A snapshot or a plan of another kb is history here: as a live `state`
+    it could become the target's current one."""
+    return "history" if kind in ("state", "plan") else "import"
+
+
 def plan_import(source: Path, target: Path) -> ImportPlan:
     src_notes, tgt_notes = load_notes(source), load_notes(target)
     secrets, _ = find_secrets(source, src_notes, external=False)
@@ -1805,8 +1811,7 @@ def plan_import(source: Path, target: Path) -> ImportPlan:
     held = already_imported(src_notes, tgt_notes, project)
     # The spec: a refusal for that note, not for the plan -- a note added to
     # the source later can still be carried over.
-    items = [ImportItem(n.path, "skip" if n.name in held else
-                        "history" if n.kind in ("state", "plan") else "import")
+    items = [ImportItem(n.path, "skip" if n.name in held else default_fate(n.kind))
              for n in src_notes]
     return ImportPlan(source, target, fingerprint(source), fingerprint(target),
                       items, find_conflicts(src_notes, items, tgt_notes,
@@ -1988,30 +1993,54 @@ def append_conflicts(path: Path, plan: ImportPlan, new: list[Conflict]) -> None:
         f.write("\n".join(lines) + "\n")
 
 
-def effective_items(plan: ImportPlan) -> list[ImportItem]:
-    """The fates as the answers leave them. A choice can move a whole note --
-    `import` on a link brings the linked note, `skip` drops the linking one,
-    `target` on an overlap sends a note to the journal -- and the conflicts of
-    those fates have to be asked too, not just the ones the file was made with."""
+def effective_items(plan: ImportPlan, src_notes: list[Note]
+                    ) -> tuple[list[ImportItem], list[tuple[Conflict, Conflict]]]:
+    """The fates as the answers leave them, and the pairs of answers that
+    cannot both be carried out. An answer can move a whole note -- `import` on
+    a link brings the linked note, `skip` drops the linking one, `target` on an
+    overlap sends a note to the journal -- and the conflicts of those fates
+    have to be asked too, not just the ones the file was made with.
+
+    The order of the answers in the file does not matter: first everything
+    that is brought in, then everything that leaves."""
     fate = {i.src.name: i.fate for i in plan.items}
-    for c in plan.conflicts:
-        word = (c.choice or "").partition(" ")[0]
-        if fate.get(c.note) != "import":
-            continue                    # the note left; its answers are moot
-        if c.kind == "link" and word == "import":
-            fate[c.detail.split()[1].rstrip(",")] = "import"
-        elif c.kind == "link" and word == "skip":
+    kind = {n.name: n.kind for n in src_notes}
+
+    def says(c: Conflict, what: str, word: str) -> bool:
+        return c.kind == what and (c.choice or "").partition(" ")[0] == word
+
+    def linked(c: Conflict) -> str:
+        return c.detail.split()[1].rstrip(",")
+
+    imports = {name for name, f in fate.items() if f == "import"}
+    grew = True
+    while grew:
+        grew = False
+        for c in plan.conflicts:
+            if (says(c, "link", "import") and c.note in imports
+                    and fate.get(linked(c)) == "skip"):
+                fate[linked(c)] = default_fate(kind.get(linked(c), ""))
+                if fate[linked(c)] == "import":
+                    imports.add(linked(c))
+                grew = True
+    live = [c for c in plan.conflicts if c.note in imports]
+    for c in live:
+        if says(c, "link", "skip"):
             fate[c.note] = "skip"
-        elif c.kind == "overlap" and word == "target":
+        elif says(c, "overlap", "target") and fate[c.note] == "import":
             fate[c.note] = "history"
-    return [ImportItem(plan.source / name, f) for name, f in fate.items()]
-
-
-def moves_note(c: Conflict) -> bool:
-    """An answer about a whole note; `effective_items` carries it out."""
-    word = (c.choice or "").partition(" ")[0]
-    return (c.kind, word) in (("link", "import"), ("link", "skip"),
-                              ("overlap", "target"))
+    clashes = []
+    for c in live:
+        for d in live:
+            same = c.note == d.note
+            if (says(c, "link", "skip") and (
+                    says(d, "link", "import") and (same or linked(d) == c.note)
+                    or same and (says(d, "overlap", "source")
+                                 or says(d, "overlap", "target")))
+                    or same and says(c, "overlap", "target")
+                    and says(d, "overlap", "source")):
+                clashes.append((c, d))
+    return [ImportItem(plan.source / name, f) for name, f in fate.items()], clashes
 
 
 def _unlink(text: str, ref: str, title: str) -> str:
@@ -2184,8 +2213,14 @@ def apply_plan(plan: ImportPlan) -> list[Path]:
     # Target notes that linked a displaced note now link the one that
     # replaced it; `supersedes:` would otherwise hide the dead link from check.
     relinked = []
+    # The overview's table is rebuilt by `sync`; only its prose counts here.
+    prose = replace_block((target / OVERVIEW).read_text(
+        encoding="utf-8", errors="replace"), "") or ""
+    told = rename_refs(prose, gone) != prose
     for p in [target / OVERVIEW] + [t.path for t in tgt_notes
                                     if t.name not in gone and t.kind != "history"]:
+        if p.name == OVERVIEW and not told:
+            continue
         done = relink_target(p, gone)
         if done:
             relinked.append(p.name)
@@ -2242,7 +2277,12 @@ def cmd_import_apply(args) -> int:
     if bad_fate:
         die("unknown fate — use import, history or skip:\n  " + "\n  ".join(bad_fate))
     tgt_notes = load_notes(plan.target)
-    effective = effective_items(plan)
+    effective, clashes = effective_items(plan, src_notes)
+    if clashes:
+        die("answers that contradict each other — nothing written. Change one "
+            "of each pair:\n  " + "\n  ".join(
+                " — ".join(f"[{c.num}] {c.kind} in {c.note}: {c.choice}"
+                           for c in pair) for pair in clashes))
     held = already_imported(src_notes, tgt_notes, project_of(plan.source))
     twice = sorted(i.src.name for i in effective
                    if i.fate != "skip" and i.src.name in held)
@@ -2272,20 +2312,12 @@ def cmd_import_apply(args) -> int:
         die("unanswered or unknown choices — nothing written:\n  " + "\n  ".join(
             f"[{c.num}] {c.kind} in {c.note}: choice {c.choice or '?'} "
             f"(one of: {', '.join(c.options)})" for c in open_))
-    # An answer that moves a note settles its conflict. One that is still there
-    # was undone by another answer, and neither can be carried out.
-    undone = [c for c in plan.conflicts if _key(c) in still and moves_note(c)]
-    if undone:
-        die("answers that contradict each other — nothing written. Another "
-            "answer brings the same note back; change one of them:\n  "
-            + "\n  ".join(f"[{c.num}] {c.kind} in {c.note}: {c.detail}: "
-                          f"choice {c.choice}" for c in undone))
     # The conflicts are about to be cut to the ones left; the fates have to go
     # with them, or the answers that settled the others are lost.
     plan.items = effective
     plan.conflicts = [c for c in plan.conflicts if _key(c) in still]
     written = apply_plan(plan)
-    applied = path.with_suffix(".applied")
+    applied = path.with_name(f"{path.stem}-{datetime.now():%Y%m%d-%H%M%S}.applied")
     path.replace(applied)
     print(f"the plan is carried out, kept as {applied}")
     print(f"imported into {plan.target}: "

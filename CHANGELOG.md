@@ -35,20 +35,35 @@ cases `--apply` reported success and did not do what the plan said.
 - A target note whose links are updated keeps its line endings and its time,
   and is named in the output. The overview is updated as well. A note that is
   not valid UTF-8 is left alone with a warning; in the source it is a refusal.
-- An applied plan is renamed to `.applied` and no longer blocks the next
+- An applied plan is renamed to `….applied` and no longer blocks the next
   `--plan`. Edited fates are protected like answers. An edited plan that is out
   of date is kept as `.old`.
 - A new note may link one that an earlier import brought: the link goes to its
   copy in the target.
-- Answers that contradict each other are refused.
+- Answers that contradict each other are refused, whatever their order.
+- A snapshot or a plan brought in by a `link` answer goes to the journal, so it
+  never becomes the target's current snapshot.
 
-**If you imported with 5.6.0 or 5.6.1**, look for the two silent cases. In the
-target, run `kb check`: `links a missing file` in an imported note means a
-linked note was left behind. Then search for the old project's path with
-`rg -n '/srv/alpha' kb`: outside `origin:` lines, journals and paths you chose
-to keep, a hit is a `relocate` or `cut` that did nothing. A note you answered
-`skip` or `target` for may be there as an ordinary note; delete it and run
-`kb sync`.
+**If you imported with 5.6.0 or 5.6.1**, check the target. The source was never
+changed, so everything can be repaired.
+
+1. The old plan holds your answers: `kb-import-<project>-*.plan` in the temp
+   directory. If it is still there, compare it with the target first. A new
+   `--plan` renames it to `.old`.
+2. A note you answered `import` for on a `link` conflict may be missing. Run
+   `--plan` and `--apply` again with 5.6.2: it brings only what is missing. Then
+   correct the link in the note that was imported earlier. `kb check` finds
+   such links only when they are in backticks or parentheses.
+3. A note you answered `skip` for on a `link` conflict may be there. Delete it
+   and run `kb sync`.
+4. A note you answered `target` for may be there as an ordinary note. `kb check`
+   says it `may describe the same thing` as yours. Delete it, run `kb sync` and
+   import again with the same answer: its text then goes to the journal.
+5. A path you answered `relocate` or `cut` for may still be there. Search with
+   `rg -n '<old project path>' kb`. Hits in `origin:` lines, in journals, in the
+   handover and in paths you chose to keep are expected.
+6. Text in another encoding may have been lost. Search with
+   `rg -n '\x{FFFD}' kb` and copy the lost words from the source.
 
 ## 5.6.1
 
