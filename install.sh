@@ -8,6 +8,7 @@
 #   ./install.sh                 install the skill into every assistant found + docs
 #   ./install.sh --dry-run       print what would happen, change nothing
 #   ./install.sh --with-path     also place a copy on PATH for manual use
+#                                (a copy already there is refreshed every time)
 #   ./install.sh --skills-dir D  install into D instead of auto-detecting
 #
 # Idempotent: re-running replaces only what changed. A file it overwrites is
@@ -216,14 +217,27 @@ install_file "$SRC/docs/kb.en.md" "$DOC_DIR/kb.en.md"
 install_file "$SRC/docs/kb.ru.md" "$DOC_DIR/kb.ru.md"
 
 # ── optional: a copy on PATH, for running kb by hand ────────────────────────
-if [ "$WITH_PATH" -eq 1 ]; then
-    say "── PATH copy ──"
+# Placed only with --with-path, but refreshed whenever one is already there:
+# a copy placed once and never updated ran a version two months behind the
+# skill (5 October against 18 December). Only a file that is kb's own -- not a
+# link, which follows its target, and not some other program named `kb`.
+is_kb_copy() {
+    [ -f "$1" ] && [ ! -L "$1" ] && grep -qF 'MARK_BEGIN = "<!-- kb:begin' "$1"
+}
+if [ "$WITH_PATH" -eq 1 ] || is_kb_copy "$PATH_DIR/kb"; then
+    if [ "$WITH_PATH" -eq 1 ]; then
+        say "── PATH copy ──"
+    else
+        say "── PATH copy (already there, kept current) ──"
+    fi
     install_file "$SRC/skills/kb/scripts/kb" "$PATH_DIR/kb" 755
-    case ":$PATH:" in
-        *":$PATH_DIR:"*) ;;
-        *) warn "    $(tilde "$PATH_DIR") is not on PATH. Add it:"
-           say "        echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc" ;;
-    esac
+    if [ "$WITH_PATH" -eq 1 ]; then
+        case ":$PATH:" in
+            *":$PATH_DIR:"*) ;;
+            *) warn "    $(tilde "$PATH_DIR") is not on PATH. Add it:"
+               say "        echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc" ;;
+        esac
+    fi
 fi
 
 # ── verify ──────────────────────────────────────────────────────────────────

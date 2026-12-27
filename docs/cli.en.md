@@ -96,7 +96,7 @@ else is installed:
 For daily terminal use, put it on `PATH` once:
 
 ```bash
-./install.sh --with-path          # during install
+./install.sh --with-path          # during install; later installs keep the copy current
 # or by hand:
 ln -s ~/.claude/skills/kb/scripts/kb ~/.local/bin/kb
 ```

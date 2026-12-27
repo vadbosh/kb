@@ -150,6 +150,10 @@ git clone https://github.com/vadbosh/kb && cd kb
 ./install.sh --with-path  # also put kb on PATH, for running it by hand
 ```
 
+A copy on PATH, once there, is refreshed by every later `./install.sh`, with or
+without the flag. A file named `kb` that is not kb's, and a symlink, are left
+alone.
+
 ```powershell
 .\install.ps1             # Windows
 .\install.ps1 -DryRun

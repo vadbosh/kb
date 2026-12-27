@@ -153,6 +153,9 @@ git clone https://github.com/vadbosh/kb && cd kb
 ./install.sh --with-path  # плюс положить kb в PATH, для запуска руками
 ```
 
+Если копия kb в PATH уже есть, каждый следующий `./install.sh` её обновляет —
+с флагом или без. Чужой файл с именем `kb` и симлинк установщик не трогает.
+
 ```powershell
 .\install.ps1             # Windows
 .\install.ps1 -DryRun
