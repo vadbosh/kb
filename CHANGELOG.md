@@ -18,6 +18,38 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
+## 5.6.2
+
+Fixes for `kb import`, found by a review of 5.6.0 and 5.6.1. In the first two
+cases `--apply` reported success and did not do what the plan said.
+
+- **The answers `import` and `skip` on a `link` conflict, and `target` on an
+  `overlap`, are carried out.** They were ignored: the linked note was not
+  brought, or the note to leave out was imported anyway.
+- **`relocate` and `cut` work when punctuation touches the path**, as in
+  `/srv/alpha/web.` or `**/srv/alpha/web**`. The old path stayed in the note.
+- Two source notes may replace the same target note. This crashed after the
+  notes were written.
+- A backslash in a title or in a new path is kept as text.
+- Links written as `./01-b.md` and `kb/01-b.md` are rewritten too.
+- A target note whose links are updated keeps its line endings and its time,
+  and is named in the output. The overview is updated as well. A note that is
+  not valid UTF-8 is left alone with a warning; in the source it is a refusal.
+- An applied plan is renamed to `.applied` and no longer blocks the next
+  `--plan`. Edited fates are protected like answers. An edited plan that is out
+  of date is kept as `.old`.
+- A new note may link one that an earlier import brought: the link goes to its
+  copy in the target.
+- Answers that contradict each other are refused.
+
+**If you imported with 5.6.0 or 5.6.1**, look for the two silent cases. In the
+target, run `kb check`: `links a missing file` in an imported note means a
+linked note was left behind. Then search for the old project's path with
+`rg -n '/srv/alpha' kb`: outside `origin:` lines, journals and paths you chose
+to keep, a hit is a `relocate` or `cut` that did nothing. A note you answered
+`skip` or `target` for may be there as an ordinary note; delete it and run
+`kb sync`.
+
 ## 5.6.1
 
 - **`./install.sh` keeps an existing copy of `kb` on `PATH` current.** The copy

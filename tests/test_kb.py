@@ -3997,6 +3997,227 @@ class Import(Base):
         self.assertIn("one `/srv/new/web`", text)
         self.assertNotIn("two", text)
 
+    # review of the fixes (5.6.2): what the target holds, not only refusals ---
+
+    def text(self, path):
+        return path.read_text(encoding="utf-8")
+
+    def skipped_link(self, body="see `02-b.md`", **b):
+        """01-a links 02-b, 02-b set to skip, and the link conflict asked."""
+        src = self.source()
+        self.note(src, "01-a.md", body=body)
+        self.note(src, "02-b.md", **b)
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "02-b.md", "skip")
+        self.apply(path, expect=1)
+        return tgt, path
+
+    def test_link_answered_import_brings_the_note(self):
+        tgt, path = self.skipped_link()
+        self.answer(path, c1="import")
+        self.apply(path)
+        self.assertTrue((tgt / "03-b.md").is_file())
+        self.assertIn("see `03-b.md`", self.text(tgt / "02-a.md"))
+        self.kb("check", expect=0)
+
+    def test_link_answered_skip_leaves_the_linking_note_behind(self):
+        tgt, path = self.skipped_link()
+        self.answer(path, c1="skip")
+        self.apply(path)
+        self.assertEqual([p.name for p in sorted(tgt.glob("*.md"))],
+                         ["00-overview.md", "01-now-2026-02-01.md"])
+
+    def test_overlap_answered_target_goes_to_the_journal_only(self):
+        src = self.source()
+        self.note(src, "01-logs.md", sources="app/log.py", body="the new fact")
+        tgt = self.target()
+        self.note(tgt, "02-logging.md", sources="app/log.py", body="the old fact")
+        self.kb("sync", expect=0)
+        path = self.plan(src)[1]
+        self.answer(path, c1="target")
+        self.apply(path)
+        self.assertEqual(list(tgt.glob("*-logs.md")), [])
+        journal = self.text(tgt / "03-history-from-alpha.md")
+        self.assertIn("the new fact", journal)
+        self.assertIn("the old fact", self.text(tgt / "02-logging.md"))
+        self.kb("check", expect=0)
+
+    def test_answers_that_contradict_each_other_are_refused(self):
+        # 01-a was dropped for its link to 02-b, then asked back by 03-c.
+        src = self.source()
+        self.note(src, "01-a.md", body="see `02-b.md`")
+        self.note(src, "02-b.md")
+        self.note(src, "03-c.md", body="see `01-a.md`")
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "02-b.md", "skip")
+        self.apply(path, expect=1)
+        self.answer(path, c1="skip")
+        self.apply(path, expect=1)
+        self.answer(path, c2="import")
+        before = self.snapshot(tgt)
+        self.assertIn("contradict", self.apply(path, expect=1).stderr)
+        self.assertEqual(self.snapshot(tgt), before)
+        self.answer(path, c1="unlink")
+        self.apply(path)
+        self.assertNotIn("02-b.md", self.text(tgt / "02-a.md"))
+
+    def test_relocate_and_cut_work_next_to_punctuation(self):
+        p = self.src_proj
+        src = self.source()
+        self.note(src, "01-a.md", body="\n".join([
+            f"Entry is {p}/web.", f"{p}/web: main", f"--config={p}/web",
+            f"|{p}/web|x|", f"**{p}/web**", f"«{p}/web»", f"why {p}/web?",
+            f"longer {p}/web/app", f"drop {p}/old.", "keep this line"]))
+        tgt = self.target()
+        path = self.plan(src)[1]
+        self.assertEqual(self.text(path).count("[conflict "), 3)
+        self.answer(path, c1="relocate /srv/new", c2="keep", c3="cut")
+        self.apply(path)
+        got = self.text(tgt / "02-a.md").split("# 01-a\n\n")[1].strip()
+        self.assertEqual(got.split("\n"), [
+            "Entry is /srv/new.", "/srv/new: main", "--config=/srv/new",
+            "|/srv/new|x|", "**/srv/new**", "«/srv/new»", "why /srv/new?",
+            f"longer {p}/web/app", "keep this line"])
+
+    def test_two_notes_may_replace_one_target_note(self):
+        src = self.source()
+        self.note(src, "01-x.md", sources="app/log.py", body="x fact")
+        self.note(src, "02-y.md", sources="app/log.py", body="y fact")
+        tgt = self.target()
+        self.note(tgt, "02-logging.md", sources="app/log.py", body="the old fact")
+        self.kb("sync", expect=0)
+        path = self.plan(src)[1]
+        self.answer(path, c1="source", c2="source")
+        self.apply(path)
+        self.assertFalse((tgt / "02-logging.md").exists())
+        journal = self.text(next(tgt.glob("*-history-from-*.md")))
+        self.assertEqual(journal.count("the old fact"), 1)
+        self.kb("check", expect=0)
+
+    def test_backslashes_are_text_not_a_pattern(self):
+        tgt, path = self.skipped_link(
+            body=f"see `02-b.md` at `{self.src_proj}/web`", title=r"regex \d+")
+        num = {k: int(re.search(rf"\[conflict (\d+)\] {k}", self.text(path))
+                      .group(1)) for k in ("link", "path")}
+        self.answer(path, **{f"c{num['link']}": "unlink",
+                             f"c{num['path']}": r"relocate D:\new\table"})
+        self.apply(path)
+        self.assertIn("see `regex \\d+` at `D:\\new\\table`",
+                      self.text(tgt / "02-a.md"))
+
+    def test_links_through_the_notes_directory_are_links(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.note(src, "02-b.md", body="`kb/01-a.md` [a](./01-a.md#part) "
+                  "`other/kb/01-a.md` `/srv/x/kb/01-a.md`")
+        tgt = self.target()
+        self.apply(self.plan(src)[1])
+        self.assertIn("`kb/02-a.md` [a](./02-a.md#part) `other/kb/01-a.md` "
+                      "`/srv/x/kb/01-a.md`", self.text(tgt / "03-b.md"))
+
+    def test_unlink_takes_the_directory_and_the_anchor_along(self):
+        tgt, path = self.skipped_link(
+            body="[the b](kb/02-b.md#part), `./02-b.md`", title="bee")
+        self.answer(path, c1="unlink")
+        self.apply(path)
+        self.assertIn("the b, `bee`", self.text(tgt / "02-a.md"))
+
+    def displace(self, **kw):
+        """An imported note replaces 02-logging; 03-d links the old one."""
+        src = self.source()
+        self.note(src, "01-logs.md", sources="app/log.py")
+        tgt = self.target()
+        self.note(tgt, "02-logging.md", sources="app/log.py", body="old")
+        d = self.note(tgt, "03-d.md", body="see `02-logging.md`")
+        d.write_bytes(kw.get("raw", lambda b: b)(d.read_bytes()))
+        ov = tgt / "00-overview.md"
+        ov.write_text(self.text(ov) + "\nStart with `02-logging.md`.\n",
+                      encoding="utf-8")
+        self.kb("sync", expect=0)
+        old = time.time() - 40 * 86400
+        os.utime(d, (old, old))
+        path = self.plan(src)[1]
+        self.answer(path, c1="source")
+        return tgt, d, old, self.apply(path)
+
+    def test_an_edited_target_note_keeps_its_line_endings_and_time(self):
+        tgt, d, old, res = self.displace(raw=lambda b: b.replace(b"\n", b"\r\n"))
+        self.assertIn(b"see `04-logs.md`\r\n", d.read_bytes())
+        self.assertNotIn(b"\n", d.read_bytes().replace(b"\r\n", b""))
+        self.assertAlmostEqual(d.stat().st_mtime, old, delta=2)
+        self.assertIn("03-d.md", res.stdout)
+        self.assertIn("Start with `04-logs.md`", self.text(tgt / "00-overview.md"))
+
+    def test_a_target_note_that_is_not_utf8_is_named_not_rewritten(self):
+        word = "заметка".encode("cp1251")
+        tgt, d, _, res = self.displace(raw=lambda b: b + word + b"\n")
+        self.assertIn(word, d.read_bytes())
+        self.assertIn(b"02-logging.md", d.read_bytes())
+        self.assertRegex(res.stdout, r"warning: 03-d\.md.*UTF-8")
+
+    def test_a_source_note_that_is_not_utf8_is_refused(self):
+        src = self.source()
+        p = self.note(src, "01-a.md")
+        p.write_bytes(p.read_bytes() + "заметка".encode("cp1251"))
+        tgt = self.target()
+        path = self.plan(src)[1]
+        before = self.snapshot(tgt)
+        self.assertIn("UTF-8", self.apply(path, expect=1).stderr)
+        self.assertEqual(self.snapshot(tgt), before)
+
+    def test_an_applied_plan_does_not_block_the_next_one(self):
+        src = self.source()
+        self.note(src, "01-a.md", body=f"`{self.src_proj}/x.py`")
+        self.target()
+        path = self.plan(src)[1]
+        self.answer(path, c1="keep")
+        self.apply(path)
+        self.assertFalse(path.exists())
+        self.assertIn("choice: keep", self.text(path.with_suffix(".applied")))
+        self.note(src, "02-new.md")
+        self.assertIn("02-new.md  import", self.text(self.plan(src)[1]))
+
+    def test_an_edited_fate_is_not_overwritten(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "01-a.md", "skip")
+        self.plan(src, expect=1)
+        self.assertIn("01-a.md  skip", self.text(path))
+
+    def test_an_edited_plan_gone_stale_is_set_aside(self):
+        # `--apply` said "plan again" and `--plan` said "apply it".
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.target()
+        path = self.plan(src)[1]
+        self.fate(path, "01-a.md", "skip")
+        self.note(src, "02-new.md")
+        self.apply(path, expect=1)
+        res, path = self.plan(src)
+        self.assertIn("02-new.md  import", self.text(path))
+        kept = list(path.parent.glob(path.stem + "*.old"))
+        self.assertEqual(len(kept), 1)
+        self.assertIn("01-a.md  skip", self.text(kept[0]))
+        self.assertIn(str(kept[0]), res.stdout)
+
+    def test_a_new_note_links_what_an_earlier_import_brought(self):
+        src = self.source()
+        self.note(src, "01-a.md")
+        self.note(src, "02-then-2026-01-01.md", kind="state", title="then")
+        tgt = self.target()
+        self.apply(self.plan(src)[1])
+        self.note(src, "03-c.md", body="see `01-a.md`, `02-then-2026-01-01.md`")
+        res, path = self.plan(src)
+        self.assertIn("conflicts: 0", res.stdout)
+        self.apply(path)
+        self.assertIn("see `02-a.md`, `03-history-from-alpha.md`",
+                      self.text(tgt / "04-c.md"))
+        self.kb("check", expect=0)
+
     # iteration 4: an overlap stays a finding until it is resolved ----------
 
     def overlapping(self, choice):

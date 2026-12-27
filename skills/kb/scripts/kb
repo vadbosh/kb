@@ -1564,18 +1564,46 @@ CONFLICT_OPTIONS = {
 }
 DONE_RE = re.compile(r"(?im)^\**\s*(Выполнено|Done)\b")
 OPEN_HEAD_RE = re.compile(r"(?i)^\s*(?:what is |что )?(?:open|открыто)\b")
-# A note's name standing on its own: not the last part of a path (another
-# repository's `…/kb/02-b.md` is not this note), not the start of a longer name
-# (`02-b.md.bak`). Rewriting either made up a path nobody had written.
-NOTE_NAME_RE = re.compile(r"(?<![\w./-])(\d{2,}-[A-Za-z0-9._-]+\.md)(?![\w-]|\.\w)")
-ABS_PATH_RE = re.compile(r"(?<![\w.~-])/[^\s`'\"()<>\[\]{},;]+")
-PATH_CHARS = r"[^\s`'\"()<>\[\]{},;]"
+# A note's name standing on its own, or reached through the notes directory
+# (`./02-b.md`, `kb/02-b.md`): group 1 is that prefix, group 2 the name. Not the
+# last part of any other path (another repository's `…/kb/02-b.md` is not this
+# note), not the start of a longer name (`02-b.md.bak`). Rewriting either made
+# up a path nobody had written.
+REF_PREFIX = r"(?<![\w./-])((?:\./)?(?:\.?kb/)?)"
+REF_END = r"(?![\w-]|\.\w)"
+NOTE_NAME_RE = re.compile(
+    REF_PREFIX + r"(\d{2,}-[A-Za-z0-9._-]+\.md)" + REF_END)
+ABS_PATH_RE = re.compile(r"(?<![\w.~-])/[^\s`'\"()<>\[\]{},;|«»“”„’]+")
+PATH_TAIL_RE = re.compile(r"(?:\*\*|[.:!?…])+$")
 
 
-def path_re(p: str) -> re.Pattern:
-    """The whole path `p`, not the start of a longer one: relocating `/p/a`
-    must not touch `/p/a/b`, which has a conflict of its own."""
-    return re.compile(rf"(?<!{PATH_CHARS}){re.escape(p)}(?!{PATH_CHARS})")
+def note_refs(text: str) -> set[str]:
+    return {m.group(2) for m in NOTE_NAME_RE.finditer(text)}
+
+
+def rename_refs(text: str, names: dict[str, str]) -> str:
+    return NOTE_NAME_RE.sub(
+        lambda m: m.group(1) + names.get(m.group(2), m.group(2)), text)
+
+
+def bare_path(p: str) -> str:
+    """The path without the sentence around it: `/p/web.` and `**/p/web**`
+    both name `/p/web`."""
+    return PATH_TAIL_RE.sub("", p)
+
+
+def abs_paths(text: str) -> list[str]:
+    return [bare_path(p) for p in ABS_PATH_RE.findall(text)]
+
+
+def move_paths(text: str, moved: dict[str, str]) -> str:
+    """Relocate whole paths, found exactly the way `find_conflicts` finds them:
+    two notions of a path meant an answer that changed nothing and said so
+    nowhere. One pass, so a new path is never taken for another old one."""
+    def one(m: re.Match) -> str:
+        p = bare_path(m.group(0))
+        return moved.get(p, p) + m.group(0)[len(p):]
+    return ABS_PATH_RE.sub(one, text)
 
 
 @dataclass
@@ -1710,15 +1738,16 @@ def find_conflicts(src_notes: list[Note], items: list[ImportItem],
     same way at `--plan` and again at `--apply`, from the fates in the file."""
     fate = {i.src.name: i.fate for i in items}
     by_name = {n.name: n for n in src_notes}
+    held = already_imported(src_notes, tgt_notes, source_project)
     raw: list[tuple[str, str, str]] = []
     imported = [n for n in src_notes if fate.get(n.name) == "import"]
     # A journal travels as it is: its entries are sealed, and a link or a
     # path in one is history. Nothing in it is a conflict to answer.
     rewritten = [n for n in imported if n.kind != "history"]
     for n in rewritten:
-        refs = set(NOTE_NAME_RE.findall(n.text)) - {n.name}
-        for ref in sorted(refs):
-            if ref in by_name and fate.get(ref) == "skip":
+        for ref in sorted(note_refs(n.text) - {n.name}):
+            # Skipped because the target has it already: the link follows.
+            if ref in by_name and fate.get(ref) == "skip" and ref not in held:
                 raw.append(("link", n.name, f"links {ref}, which is not imported"))
     for x, y, why in overlap_pairs(imported, tgt_notes):
         raw.append(("overlap", x, f"may describe the same as {y} in the target "
@@ -1726,8 +1755,7 @@ def find_conflicts(src_notes: list[Note], items: list[ImportItem],
     prefix = str(source_project).rstrip("/") + "/"
     for n in rewritten:
         seen = set()
-        for p in ABS_PATH_RE.findall(n.text):
-            p = p.rstrip(".:")
+        for p in abs_paths(n.text):
             if (p + "/").startswith(prefix) and p not in seen:
                 seen.add(p)
                 raw.append(("path", n.name, p))
@@ -1753,10 +1781,15 @@ def plan_path(source: Path, target: Path) -> Path:
 
 
 def already_imported(src_notes: list[Note], tgt_notes: list[Note],
-                     project: Path) -> set[str]:
-    """Source notes whose `origin:` the target holds already."""
-    held = known_origins(tgt_notes)
-    return {n.name for n in src_notes if f"{project}/{n.name}" in held}
+                     project: Path) -> dict[str, str]:
+    """Source notes whose `origin:` the target holds already, each with the
+    target note that holds it: its copy, or the journal it is an entry of."""
+    where: dict[str, str] = {}
+    for n in tgt_notes:
+        for o in known_origins([n]):
+            where.setdefault(o, n.name)
+    return {n.name: where[f"{project}/{n.name}"] for n in src_notes
+            if f"{project}/{n.name}" in where}
 
 
 def plan_import(source: Path, target: Path) -> ImportPlan:
@@ -1877,11 +1910,22 @@ def cmd_import(args) -> int:
     if source == target:
         die(f"{source} is the target itself")
     path = plan_path(source, target)
-    if path.is_file() and re.search(r"(?m)^choice: (?!\?\s*$)\S",
-                                    path.read_text(encoding="utf-8")):
-        die(f"{path} holds answers already — apply it, or delete it to start "
-            "over; a new plan would overwrite them")
     plan = plan_import(source, target)
+    if path.is_file():
+        old = read_plan(path)
+        same = (old.source_print, old.target_print) == (
+            plan.source_print, plan.target_print)
+        if not same:
+            # It cannot be applied any more, and it may hold somebody's work.
+            aside = path.with_name(
+                f"{path.stem}-{datetime.now():%Y%m%d-%H%M%S}.old")
+            path.replace(aside)
+            print(f"the earlier plan is out of date, kept as {aside}")
+        elif (any(c.choice for c in old.conflicts)
+              or {i.src.name: i.fate for i in old.items}
+              != {i.src.name: i.fate for i in plan.items}):
+            die(f"{path} holds answers already — apply it, or delete it to "
+                "start over; a new plan would overwrite them")
     write_plan(plan, path)
     held = len(already_imported(load_notes(source), load_notes(target),
                                 project_of(source)))
@@ -1952,6 +1996,8 @@ def effective_items(plan: ImportPlan) -> list[ImportItem]:
     fate = {i.src.name: i.fate for i in plan.items}
     for c in plan.conflicts:
         word = (c.choice or "").partition(" ")[0]
+        if fate.get(c.note) != "import":
+            continue                    # the note left; its answers are moot
         if c.kind == "link" and word == "import":
             fate[c.detail.split()[1].rstrip(",")] = "import"
         elif c.kind == "link" and word == "skip":
@@ -1961,23 +2007,49 @@ def effective_items(plan: ImportPlan) -> list[ImportItem]:
     return [ImportItem(plan.source / name, f) for name, f in fate.items()]
 
 
+def moves_note(c: Conflict) -> bool:
+    """An answer about a whole note; `effective_items` carries it out."""
+    word = (c.choice or "").partition(" ")[0]
+    return (c.kind, word) in (("link", "import"), ("link", "skip"),
+                              ("overlap", "target"))
+
+
 def _unlink(text: str, ref: str, title: str) -> str:
     """The link becomes text: `[words](ref)` keeps its words, the name alone
-    becomes the note's title."""
-    text = re.sub(rf"\[([^\]]*)\]\({re.escape(ref)}\)", r"\1", text)
-    return re.sub(rf"(?<![\w./-]){re.escape(ref)}(?![\w-]|\.\w)", title, text)
+    becomes the note's title. The title goes in through a function: as a
+    template, a backslash in it is an escape."""
+    text = re.sub(rf"\[([^\]]*)\]\((?:\./)?(?:\.?kb/)?{re.escape(ref)}"
+                  r"(?:#[^)\s]*)?\)", r"\1", text)
+    return re.sub(REF_PREFIX + re.escape(ref) + REF_END, lambda m: title, text)
+
+
+def relink_target(path: Path, gone: dict[str, str]) -> bool | None:
+    """Point a file of the target at the notes that replaced the ones in
+    `gone`. True: rewritten; None: it needed that and is not UTF-8."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    new = rename_refs(text, gone)
+    if new == text:
+        return False
+    if not utf8_clean(path):
+        return None
+    st = path.stat()
+    write_keeping_endings(path, new)
+    # A renamed link is not a review of the note: `verify` goes by this time.
+    os.utime(path, (st.st_atime, st.st_mtime))
+    return True
 
 
 def apply_plan(plan: ImportPlan) -> list[Path]:
     """Everything is built in memory first and written only when all of it
-    went through: a refusal halfway would leave a target nobody planned."""
+    went through: a refusal halfway would leave a target nobody planned.
+    `plan.items` are the effective fates: the answers that move a whole note
+    are already in them."""
     source, target = plan.source, plan.target
     project = project_of(source)
     today = date.today().isoformat()
     src_notes = {n.name: n for n in load_notes(source)}
     tgt_notes = load_notes(target)
-    fate = {i.src.name: i.fate for i in effective_items(plan)
-            if i.src.name in src_notes}
+    fate = {i.src.name: i.fate for i in plan.items if i.src.name in src_notes}
 
     unlink: dict[str, set[str]] = {}
     paths: dict[str, list[tuple[str, str]]] = {}
@@ -1996,8 +2068,11 @@ def apply_plan(plan: ImportPlan) -> list[Path]:
                 extra_fm.setdefault(c.note, []).append(("distinct", other, True))
             elif word == "source":
                 extra_fm.setdefault(c.note, []).append(("supersedes", other, True))
-                displaced += [n for n in tgt_notes if n.name == other]
-                replaced_by[other] = c.note
+                # Two source notes may replace one target note: it is
+                # displaced once, and links to it follow the first.
+                if other not in replaced_by:
+                    displaced += [n for n in tgt_notes if n.name == other]
+                    replaced_by[other] = c.note
         elif c.kind == "path":
             paths.setdefault(c.note, []).append((c.detail, word + (
                 " " + rest.strip() if rest.strip() else "")))
@@ -2005,7 +2080,8 @@ def apply_plan(plan: ImportPlan) -> list[Path]:
             carry.append((c.note, c.detail))
 
     num = max((n.num for n in tgt_notes), default=0)
-    rename: dict[str, str] = {}
+    # What an earlier import brought: a link to it goes to its copy here.
+    rename = already_imported(list(src_notes.values()), tgt_notes, project)
     imported = [src_notes[name] for name in src_notes if fate.get(name) == "import"]
     for n in imported:
         num += 1
@@ -2023,8 +2099,9 @@ def apply_plan(plan: ImportPlan) -> list[Path]:
         num += 1
         handover_name = f"{num:02d}-handover-from-{project.name}.md"
 
-    def relink(text: str) -> str:
-        return NOTE_NAME_RE.sub(lambda m: rename.get(m.group(1), m.group(1)), text)
+    gone = {old: rename[new] for old, new in replaced_by.items() if new in rename}
+    for name, here in rename.items():
+        rename[name] = gone.get(here, here)
 
     writes: dict[Path, str] = {}
     mtimes: dict[Path, str] = {}
@@ -2037,13 +2114,15 @@ def apply_plan(plan: ImportPlan) -> list[Path]:
             for ref in unlink.get(n.name, ()):
                 title = src_notes[ref].title if ref in src_notes else ref
                 text = _unlink(text, ref, title)
-            for old, how in paths.get(n.name, ()):
-                if how.startswith("relocate "):
-                    text = path_re(old).sub(how[len("relocate "):].strip(), text)
-                elif how == "cut":
-                    text = "\n".join(l for l in text.split("\n")
-                                     if not path_re(old).search(l))
-            text = relink(text)
+            answers = dict(paths.get(n.name, ()))
+            cut = {p for p, how in answers.items() if how == "cut"}
+            if cut:
+                text = "\n".join(l for l in text.split("\n")
+                                 if not cut & set(abs_paths(l)))
+            text = move_paths(text, {
+                p: how[len("relocate "):].strip() for p, how in answers.items()
+                if how.startswith("relocate ")})
+            text = rename_refs(text, rename)
         for key, value, append in extra_fm.get(n.name, ()):
             text = fm_set(text, key, value, append)
         text = fm_set(text, "origin", f"{project}/{n.name}, {today}")
@@ -2082,7 +2161,7 @@ def apply_plan(plan: ImportPlan) -> list[Path]:
                  f"Carried over by `kb import` from `{project.name}` on {today}. "
                  "Check each item on this side before relying on it.", ""]
         # Source names mean nothing here: each points to where its text went.
-        lines += [f"- {relink(item)} (from {rename.get(note, note)})"
+        lines += [f"- {rename_refs(item, rename)} (from {rename.get(note, note)})"
                   for note, item in carry]
         lines += ["", "## Dependencies", "", "What each item depended on in "
                   f"{project.name} may not exist here.", "", "## Done when", "",
@@ -2093,15 +2172,6 @@ def apply_plan(plan: ImportPlan) -> list[Path]:
     clash = [p.name for p in writes if p.exists()]
     if clash:
         die(f"import refused, nothing written — would overwrite {', '.join(clash)}")
-    # Target notes that linked a displaced note now link the one that
-    # replaced it; `supersedes:` would otherwise hide the dead link from check.
-    gone = {old: rename[new] for old, new in replaced_by.items() if new in rename}
-    for t in tgt_notes:
-        if t.name in gone or t.kind == "history":
-            continue
-        new = NOTE_NAME_RE.sub(lambda m: gone.get(m.group(1), m.group(1)), t.text)
-        if new != t.text:
-            writes[t.path] = new
     refuse_outside(target)
     for p, text in writes.items():
         p.write_text(text, encoding="utf-8")
@@ -2111,12 +2181,24 @@ def apply_plan(plan: ImportPlan) -> list[Path]:
             os.utime(p, (ts, ts))
         except ValueError:
             pass
+    # Target notes that linked a displaced note now link the one that
+    # replaced it; `supersedes:` would otherwise hide the dead link from check.
+    relinked = []
+    for p in [target / OVERVIEW] + [t.path for t in tgt_notes
+                                    if t.name not in gone and t.kind != "history"]:
+        done = relink_target(p, gone)
+        if done:
+            relinked.append(p.name)
+        elif done is None:
+            warnings.append(f"{p.name} is not valid UTF-8 and was left as it "
+                            f"is; it still links {', '.join(sorted(gone))}")
     for n in displaced:
         n.path.unlink()
+    if relinked:
+        print("links updated in: " + ", ".join(relinked))
     for w in warnings:
         print(f"warning: {w}")
-    return [p for p in writes if p.parent == target and p.name not in
-            {t.name for t in tgt_notes}]
+    return list(writes)
 
 
 def cmd_import_apply(args) -> int:
@@ -2167,6 +2249,12 @@ def cmd_import_apply(args) -> int:
     if twice:
         die(f"already imported into {plan.target}: {', '.join(twice)} — the "
             "same `origin:` is there; set them to skip. Nothing written")
+    # Read with replacement characters, such a note would lose text on the way.
+    raw = [i.src.name for i in effective
+           if i.fate != "skip" and not utf8_clean(i.src)]
+    if raw:
+        die(f"not valid UTF-8 in the source: {', '.join(raw)} — the copy would "
+            "lose text. Convert them, or set them to skip. Nothing written")
     # Found again on the fates the answers leave, not only the ones the file
     # was made with: a choice can bring a note in or take one out.
     again = find_conflicts(src_notes, effective, tgt_notes,
@@ -2184,8 +2272,22 @@ def cmd_import_apply(args) -> int:
         die("unanswered or unknown choices — nothing written:\n  " + "\n  ".join(
             f"[{c.num}] {c.kind} in {c.note}: choice {c.choice or '?'} "
             f"(one of: {', '.join(c.options)})" for c in open_))
+    # An answer that moves a note settles its conflict. One that is still there
+    # was undone by another answer, and neither can be carried out.
+    undone = [c for c in plan.conflicts if _key(c) in still and moves_note(c)]
+    if undone:
+        die("answers that contradict each other — nothing written. Another "
+            "answer brings the same note back; change one of them:\n  "
+            + "\n  ".join(f"[{c.num}] {c.kind} in {c.note}: {c.detail}: "
+                          f"choice {c.choice}" for c in undone))
+    # The conflicts are about to be cut to the ones left; the fates have to go
+    # with them, or the answers that settled the others are lost.
+    plan.items = effective
     plan.conflicts = [c for c in plan.conflicts if _key(c) in still]
     written = apply_plan(plan)
+    applied = path.with_suffix(".applied")
+    path.replace(applied)
+    print(f"the plan is carried out, kept as {applied}")
     print(f"imported into {plan.target}: "
           + ", ".join(sorted(p.name for p in written)))
     args.dir = str(plan.target)

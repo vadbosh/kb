@@ -27,16 +27,18 @@ an executed plan, imported into `/srv/gamma/kb`:
 |---|---|
 | `reference`, `recipe`, `decision`, `charter` | a copy under the next free number, with `origin: /srv/alpha/<file>, <date>` in its front matter |
 | `state` (each snapshot), executed `plan` | a verbatim entry in **one new `history` note**: `## <date> — <title>`, its `origin:`, the text unchanged |
-| links `NN-….md` between imported notes | rewritten to the new numbers — in text, in code blocks and in `supersedes:` |
+| links between imported notes: `NN-….md`, `./NN-….md`, `kb/NN-….md` | rewritten to the new numbers — in text, in code blocks and in `supersedes:` |
 | a link to a note that went to the journal | points to the journal note |
+| a link to a note an earlier import brought | points to its copy in the target |
 | open work of the current snapshot, an unfinished plan | your choice: into a handover `plan` in the target, or into the journal only |
-| a target note replaced by an imported one | its text kept as a journal entry |
+| a target note replaced by an imported one | its text kept as a journal entry; links to it in other target notes and in the overview now point to the new note |
 
 And what you do not get:
 
 - **No link back.** After the import, `/srv/alpha` appears in the target only in
-  `origin:` lines, inside verbatim journal entries and where you answered a
-  `path` conflict with `keep`. No check and no command reads the old place.
+  `origin:` lines, inside verbatim journal entries, in open work you carried
+  into the handover and where you answered a `path` conflict with `keep`. No
+  check and no command reads the old place.
 - **No `state` from the source.** A copied snapshot would compete with the
   target's own for "current". The snapshots become journal entries; the
   target's current snapshot stays current.
@@ -150,14 +152,18 @@ Nothing is written in each of these cases.
 | Message begins with | Why | What to do |
 |---|---|---|
 | `import refused … a credential in the source` (exit 4) | a note in the source looks like it holds a key or a password | remove it from the source and rotate it; then plan again |
-| `… holds answers already` | `--plan` would overwrite a plan you have answered | apply it, or delete the file to start over |
+| `… holds answers already` | `--plan` would overwrite a plan you have answered or edited | apply it, or delete the file to start over |
 | `already imported into …` | you set a note to `import` that the target already holds (same `origin:`); `--plan` sets such notes to `skip` and counts them in the summary | leave it at `skip`; remove the old copy from the target first if a fresh copy is meant |
-| `… changed since the plan was made` | a note in the source or the target changed after `--plan` | run `--plan` again |
+| `… changed since the plan was made` | a note in the source or the target changed after `--plan` | run `--plan` again; it keeps your old plan next to the new one, with the extension `.old` |
 | `this plan is for …` | the plan was made for another kb | run it from that kb's directory |
+| `… cannot read …` | a line before the conflicts is not `<file>  import`, `history` or `skip` | correct the line |
+| `unknown fate` | the word after a file name is none of the three | use `import`, `history` or `skip` |
 | `the plan's notes differ from the source` | a fate line was deleted, or names a note the source does not have | every note needs a line |
+| `not valid UTF-8 in the source` | a note to be imported is in another encoding, and the copy would lose text | convert the note, or set it to `skip` |
 | `… has no managed index block` | the target's overview lost its index markers | `kb adopt` or add the markers, then plan again |
 | `N new conflict(s), added to the end of …` | an edited fate, or an answer that brings a note in or takes one out, created a conflict | answer it in the file, apply again |
 | `unanswered or unknown choices` | a `choice: ?` is left, or a word that is not one of the options | answer it |
+| `answers that contradict each other` | one answer leaves a note out, another brings it back | change one of the listed answers |
 
 ---
 
@@ -169,6 +175,11 @@ Nothing is written in each of these cases.
   them if they really differ.
 - `--apply` prints a **warning** for each `sources:` path that does not exist in
   the target. Correct those paths: the files may live elsewhere here.
+- `links updated in: …` names the target notes whose links now point to an
+  imported note. A target note that is not valid UTF-8 is not rewritten; a
+  warning names it.
+- The plan file you applied stays in the temp directory with the extension
+  `.applied`, so the answers can be looked up later.
 - A second import into the same target — another old kb — is compared with
   everything the target holds, the first import included.
 

@@ -81,8 +81,9 @@ something**. Only "apply" leads to step 7.
 
 It refuses, writing nothing, when the source or the target changed since
 `--plan` (make a new plan), when the plan is for another kb, when a choice is
-missing, and when an edited fate creates a conflict the file does not hold —
-that one is appended to the file; ask it and apply again.
+missing, when two answers contradict each other (one leaves a note out, another
+brings it back), and when an edited fate or an answer creates a conflict the
+file does not hold — that one is appended to the file; ask it and apply again.
 
 Otherwise: imported notes get the next free numbers, their links are
 rewritten, and `origin: <source project>/<file>, <date>` is added. Snapshots,
