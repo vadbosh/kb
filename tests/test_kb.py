@@ -778,6 +778,40 @@ class Secrets(Base):
         self.assertNotIn("Traceback", err)
         self.assertNotIn("BrokenPipeError", err)
 
+    def test_a_git_that_stops_reading_does_not_kill_kb(self):
+        """`kb verify` died without a word (exit -13) when git left before it
+        had read the list of paths: SIGPIPE was fatal for every pipe, not only
+        for kb's own output (F1004, since 5.3.4)."""
+        root = self.make_kb()
+        self.fill_overview(root)
+        bin_ = self.tmp / "bin"
+        bin_.mkdir()
+        (bin_ / "git").write_text("#!/bin/sh\nexit 128\n", encoding="utf-8")
+        (bin_ / "git").chmod(0o755)
+        # Past the 64 KB a pipe buffers, so the write cannot win the race.
+        d = "/".join(["src", "x" * 200, "y" * 200])
+        (self.proj / d).mkdir(parents=True)
+        for i in range(200):
+            (self.proj / d / f"f{i}.py").write_text("", encoding="utf-8")
+        self.write_note(root, "01-a.md",
+                        body=" ".join(f"`{d}/f{i}.py`" for i in range(200)))
+        self.kb("sync", expect=0)
+        res = self.kb("verify", env={"PATH": f"{bin_}:/usr/bin:/bin"}, expect=0)
+        self.assertIn("01-a.md", res.stdout)
+
+    def test_a_short_output_into_a_closed_pipe_is_silent(self):
+        # Written only at exit, where the error is raised outside `main`.
+        self.make_kb()
+        env = {"HOME": str(self.home), "KB_REGISTRY": str(self.tmp / "r.txt"),
+               "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"}
+        r, w = os.pipe()
+        os.close(r)
+        proc = subprocess.run([sys.executable, str(KB), "status"],
+                              cwd=str(self.proj), env=env, stdout=w,
+                              stderr=subprocess.PIPE, timeout=60)
+        os.close(w)
+        self.assertEqual(proc.stderr.decode(), "")
+
     def test_brief_leaves_the_external_scanner_to_check(self):
         """gitleaks costs about 2.4 s of startup whatever it scans, and `brief`
         runs at every restore over notes the last `check` already scanned."""

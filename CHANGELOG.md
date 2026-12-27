@@ -18,6 +18,13 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
+## Unreleased
+
+- **`kb verify` no longer stops without a word.** When git left before it had
+  read its input, the signal meant for `kb brief | head` killed kb: no output,
+  exit 141. It happened by timing, mostly outside a git repository on a busy
+  machine. Since 5.3.4. `kb brief | head` still ends quietly.
+
 ## 5.6.2
 
 Fixes for `kb import`, found by a review of 5.6.0 and 5.6.1. In the first two

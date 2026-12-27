@@ -4970,11 +4970,27 @@ def main() -> int:
     return args.fn(args)
 
 
+def run() -> int | str | None:
+    """`main`, ending quietly when the reader of kb's output has gone.
+
+    `kb brief | head` closes the pipe early, and Python raises BrokenPipeError
+    (2026-11-30). Restoring the default SIGPIPE cured that and made every other
+    pipe fatal too: git leaving before it had read its input killed `kb verify`
+    without a word (2026-12-27). So the signal stays as Python sets it, and
+    only kb's own output is handled here. The flush belongs inside: a short
+    output is written no earlier than that."""
+    try:
+        try:
+            code = main()
+        except SystemExit as e:
+            code = e.code
+        sys.stdout.flush()
+        return code
+    except BrokenPipeError:
+        # Nobody reads any more; what is left in the buffer goes nowhere.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141          # what a shell shows for a program SIGPIPE stopped
+
+
 if __name__ == "__main__":
-    # `kb brief | head` closes the pipe early. Python turns the default SIGPIPE
-    # into BrokenPipeError and a traceback (2026-11-30); restoring the default
-    # makes kb stop quietly, as `cat` does. Windows has no SIGPIPE.
-    import signal
-    if hasattr(signal, "SIGPIPE"):
-        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    sys.exit(main())
+    sys.exit(run())
