@@ -18,6 +18,19 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
+## 5.6.1
+
+- **`./install.sh` keeps an existing copy of `kb` on `PATH` current.** The copy
+  was written only with `--with-path`, so one placed once was never refreshed:
+  on one machine it ran the 5 October version while the skill was at
+  18 December. Now every install refreshes it when it is kb's own file. A
+  symlink and another program named `kb` are left alone; without a copy and
+  without the flag nothing is created.
+- README: how to merge knowledge bases (`/kb import`) sits next to the two
+  everyday commands in the usage section.
+- The Russian docs of `history` and `kb import` are rewritten in plain
+  Russian; the facts are unchanged.
+
 ## 5.6.0
 
 - **`kb import`: merge one knowledge base into another, without a tie to the
