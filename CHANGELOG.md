@@ -18,7 +18,7 @@ a reader looks at, and the tag `git checkout` needs. They drift independently,
 and a release where they disagree is worse than an untagged one: each source
 looks authoritative, and nothing says which is right.
 
-## Unreleased
+## 5.6.3
 
 - **`kb verify` no longer stops without a word.** When git left before it had
   read its input, the signal meant for `kb brief | head` killed kb: no output,
